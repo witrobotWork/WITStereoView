@@ -1,0 +1,55 @@
+{
+  "source": "donor captured serial.bin, 20261203_155224_833199",
+  "bytes": 4385,
+  "imu_count": 117,
+  "status_count": 1,
+  "bad_crc": 0,
+  "skipped": 34,
+  "pending": 27,
+  "last_imu": {
+    "kind": "imu",
+    "seq": 36662,
+    "device_tick_100us": 229284,
+    "device_time_us": 22928400,
+    "device_time_domain": "gd32_uptime",
+    "epoch": 0,
+    "sequence_gap": 0,
+    "accel_raw": [
+      -1734,
+      -21,
+      8018
+    ],
+    "gyro_raw": [
+      0,
+      -13,
+      8
+    ],
+    "accel_g": [
+      -0.211669921875,
+      -0.0025634765625,
+      0.978759765625
+    ],
+    "gyro_dps": [
+      0.0,
+      -0.1984732824427481,
+      0.12213740458015267
+    ],
+    "temperature_c": 39.5625,
+    "temperature_raw": 1864,
+    "protocol_version": 3,
+    "utc_unix_us_raw": 1796083222325352,
+    "utc_unix_us": 1796083222325352,
+    "utc": "2026-12-01T00:00:22.325352+00:00",
+    "utc_valid": true,
+    "utc_source": "simulated",
+    "flags": 7,
+    "reserved_flags": 0,
+    "odr_hz": 1600,
+    "drdy_timestamp_valid": true,
+    "timestamp_source": "DRDY_IRQ",
+    "utc_delta_us": 622,
+    "crc_valid": true,
+    "wire_length": 36,
+    "raw_hex": "aa56368fa47f03003af9ebff521f0000f3ff08006828743687610600480707004006d21c"
+  }
+}

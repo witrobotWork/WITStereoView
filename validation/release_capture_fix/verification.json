@@ -1,0 +1,37 @@
+{
+  "version": "0.8.4",
+  "root_cause": "Anonymous-namespace COM interface causes GCC -O3 closed-world devirtualization at SetMediaType; independently reproduced timeout.",
+  "release_optimization": "-O3 -DNDEBUG unchanged",
+  "reproducer": [
+    {
+      "case": "anonymous_debug",
+      "exit": 0,
+      "output": "create=00000000\nbefore SetMediaType\nSetMediaType=00000000\nSetOneShot=00000000\nSetBufferSamples=00000000\nPASS\n",
+      "stderr": ""
+    },
+    {
+      "case": "anonymous_release",
+      "timeout": true,
+      "output": "create=00000000\nbefore SetMediaType\n"
+    },
+    {
+      "case": "external_release",
+      "exit": 0,
+      "output": "create=00000000\nbefore SetMediaType\nSetMediaType=00000000\nSetOneShot=00000000\nSetBufferSamples=00000000\nPASS\n",
+      "stderr": ""
+    }
+  ],
+  "ctest_release": {
+    "passed": 8,
+    "failed": 0,
+    "seconds": 54.91
+  },
+  "qtcreator_builds": [
+    "Debug rebuilt; optimized COM regression passed",
+    "Release rebuilt; optimized COM regression passed"
+  ],
+  "deployed_release_sha256": "9773b21e29a56b0bf01608ddf6d5e8f9080aa54daa08d5068bcbd4f2eb53cdd6",
+  "single_exe_embedded_release_sha256": "9773b21e29a56b0bf01608ddf6d5e8f9080aa54daa08d5068bcbd4f2eb53cdd6",
+  "live_camera_verified": false,
+  "live_camera_limitation": "Camera format enumeration returned 0x80070005; external PC Camera inaccessible in this execution environment."
+}

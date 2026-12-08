@@ -1,0 +1,66 @@
+{
+ "recording_directory": "C:\\Users\\itluk\\Desktop\\录制效果\\WIT_Sync_20261207_112109_407_1ff7d0",
+ "application_version": "0.8.1",
+ "video": {
+  "frames": 7229,
+  "span_s": 120.416,
+  "fps": 60.034,
+  "segments": 2,
+  "sequence_gaps": 0,
+  "device_time_jumps": [
+   [
+    5635,
+    "2026-12-01 00:55:44.000930Z",
+    "2026-12-01 00:00:00.017530Z",
+    -3343983400
+   ],
+   [
+    5815,
+    "2026-12-01 00:00:02.999690Z",
+    "2026-12-01 00:55:47.016390Z",
+    3344016700
+   ]
+  ]
+ },
+ "exposure": {
+  "comparison_rows": 14456,
+  "paired_frames_per_channel": 7228,
+  "states": {
+   "unstable": 11026,
+   "invalidated": 3192,
+   "collecting": 238
+  },
+  "calibrated_frames": 0,
+  "raw_minus_midpoint_p95_p05_us": 77.0
+ },
+ "summary": {
+  "relation_counts": {
+   "after_fall_before_next_rise": 14092,
+   "no_complete_edge_coverage": 364
+  },
+  "frames_received": 7228,
+  "edges_received": 28906,
+  "imu_sequence_gaps_connection_total": 2,
+  "serial_crc_errors_connection_total": 1,
+  "recording_completed_normally": true
+ },
+ "calibration": {
+  "channels": [
+   {
+    "state": "invalidated",
+    "samples": 0,
+    "offset_us": 5173,
+    "p95_minus_p05_us": 69,
+    "reason": "相机会话变化 / 帧时间回退，请重新标定"
+   },
+   {
+    "state": "invalidated",
+    "samples": 0,
+    "offset_us": 5175.5,
+    "p95_minus_p05_us": 69,
+    "reason": "相机会话变化 / 帧时间回退，请重新标定"
+   }
+  ],
+  "conclusion": "PA15 / STROBE2：固定偏移未成立：实测 P95−P05 77.0 μs 超过门限 50.0 μs（本轮 6000 个比较）。确认该抖动可接受时，把允许 P95−P05 调到不低于 77 μs 再重新标定。\nPB3 / STROBE1：固定偏移未成立：实测 P95−P05 77.0 μs 超过门限 50.0 μs（本轮 6000 个比较）。确认该抖动可接受时，把允许 P95−P05 调到不低于 77 μs 再重新标定。"
+ }
+}

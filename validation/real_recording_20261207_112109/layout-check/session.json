@@ -1,0 +1,180 @@
+{
+    "application_version": "0.8.1",
+    "camera_context_at_start": {
+        "connected": true,
+        "device_id": "\\\\?\\usb#vid_1bcf&pid_0b15&mi_00#8&37875057&0&0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}\\global",
+        "device_name": "PC Camera",
+        "input_frame_count": 1701,
+        "measured_input_fps_last_second": 60.18054162487462,
+        "properties_readback": [
+            {
+                "automatic": true,
+                "camera_control": true,
+                "id": 4,
+                "maximum": -2,
+                "minimum": -11,
+                "name": "曝光时间",
+                "step": 1,
+                "unit": "log₂ 秒",
+                "value": -6
+            },
+            {
+                "automatic": false,
+                "camera_control": false,
+                "id": 0,
+                "maximum": 64,
+                "minimum": -64,
+                "name": "亮度",
+                "step": 1,
+                "unit": "驱动单位",
+                "value": 0
+            },
+            {
+                "automatic": false,
+                "camera_control": false,
+                "id": 1,
+                "maximum": 95,
+                "minimum": 0,
+                "name": "对比度",
+                "step": 1,
+                "unit": "驱动单位",
+                "value": 0
+            },
+            {
+                "automatic": false,
+                "camera_control": false,
+                "id": 3,
+                "maximum": 120,
+                "minimum": 0,
+                "name": "饱和度",
+                "step": 1,
+                "unit": "驱动单位",
+                "value": 72
+            },
+            {
+                "automatic": false,
+                "camera_control": false,
+                "id": 4,
+                "maximum": 7,
+                "minimum": 1,
+                "name": "锐度",
+                "step": 1,
+                "unit": "驱动单位",
+                "value": 1
+            },
+            {
+                "automatic": false,
+                "camera_control": false,
+                "id": 5,
+                "maximum": 160,
+                "minimum": 100,
+                "name": "伽马",
+                "step": 1,
+                "unit": "驱动单位",
+                "value": 100
+            },
+            {
+                "automatic": true,
+                "camera_control": false,
+                "id": 7,
+                "maximum": 6500,
+                "minimum": 2800,
+                "name": "白平衡",
+                "step": 1,
+                "unit": "K / 驱动单位",
+                "value": 4600
+            },
+            {
+                "automatic": false,
+                "camera_control": false,
+                "id": 2,
+                "maximum": 2000,
+                "minimum": -2000,
+                "name": "色调",
+                "step": 1,
+                "unit": "驱动单位",
+                "value": 0
+            },
+            {
+                "automatic": false,
+                "camera_control": false,
+                "id": 8,
+                "maximum": 16,
+                "minimum": 0,
+                "name": "背光补偿",
+                "step": 1,
+                "unit": "驱动单位",
+                "value": 8
+            }
+        ],
+        "properties_readback_ready": true,
+        "properties_readback_source": "last background driver readback",
+        "properties_readback_utc": "2026-12-07T03:20:40.823Z",
+        "qt_version": "6.12.0",
+        "requested_format": {
+            "height": 1080,
+            "max_fps": 60.000240000960005,
+            "min_fps": 30.00003000003,
+            "pixel_format": "MJPG",
+            "target_fps": 60,
+            "width": 3840
+        }
+    },
+    "clock_alignment_verified": true,
+    "exposure_and_clock_confirmed": true,
+    "frame_timestamp_event_confirmed": false,
+    "imu_units": "acceleration g; angular velocity deg/s; timestamps integer microseconds",
+    "midpoint_calibration": {
+        "absolute_timing_accuracy_verified": false,
+        "channels": [
+            {
+                "capture_session": 0,
+                "channel": 0,
+                "offset_ns": "0",
+                "p95_minus_p05_us": 0,
+                "pin": "PA15 / STROBE2",
+                "raw_minus_midpoint_us": 0,
+                "reason": "串口连接变化",
+                "samples": 0,
+                "serial_epoch": 0,
+                "state": "invalidated",
+                "target_samples": 120
+            },
+            {
+                "capture_session": 0,
+                "channel": 1,
+                "offset_ns": "0",
+                "p95_minus_p05_us": 0,
+                "pin": "PB3 / STROBE1",
+                "raw_minus_midpoint_us": 0,
+                "reason": "串口连接变化",
+                "samples": 0,
+                "serial_epoch": 0,
+                "state": "invalidated",
+                "target_samples": 120
+            }
+        ],
+        "conditions_confirmed": true,
+        "eye_mapping": "PA15/STROBE2 and PB3/STROBE1; not yet assigned to left/right",
+        "formula": "midpoint = rise + (fall-rise)/2; corrected = original - median(original-midpoint)",
+        "frame_pairing_verified": false,
+        "generation": 0,
+        "max_p95_minus_p05_us": 50,
+        "pairing_method": "complete exposure cycle containing original frame UTC",
+        "schema": 1
+    },
+    "midpoint_calibration_autostart": true,
+    "midpoint_calibration_max_p95_minus_p05_us": 50,
+    "midpoint_calibration_target_samples": 120,
+    "note": "Shared host start/stop boundaries; serial arrival times describe read batches, not hardware trigger simultaneity",
+    "pps_epoch": "2000",
+    "serial_baud": 1000000,
+    "serial_connected": true,
+    "serial_connection_id": 1,
+    "serial_port": "COM31",
+    "serial_replay": false,
+    "started_host_mono_ns": 11960717682700,
+    "timestamp_authority": "video_frames.csv / camera_headers.jsonl; AVI playback rate is not sample UTC",
+    "video_format": "AVI MJPG passthrough; automatic 1 GiB segments",
+    "video_frame_index_base": 0
+}

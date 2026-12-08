@@ -1,0 +1,38 @@
+{
+    "concurrent_decode_record_plot": {
+        "crc_errors": 0,
+        "decoded_frame_id": 20,
+        "edge_gaps": 0,
+        "edge_records": 2400,
+        "elapsed_ms": 624.54,
+        "imu_gaps": 0,
+        "imu_per_second": 25618.85547763154,
+        "imu_records": 16000,
+        "jpeg_submitted": 23,
+        "last_decode_ms": 25.986,
+        "max_batch_parse_ms": 21.596,
+        "max_plot_and_ui_poll_ms": 6.2675,
+        "plot_queue_dropped": 0,
+        "plotted_imu": 16000,
+        "ui_polls": 39
+    },
+    "deferred_utc_decoder": {
+        "crc_errors": 0,
+        "edge_gaps": 0,
+        "elapsed_ms": 177.6503,
+        "imu_gaps": 0,
+        "records": 18400,
+        "records_per_second": 103574.26922442575
+    },
+    "formatted_decoder": {
+        "crc_errors": 0,
+        "edge_gaps": 0,
+        "elapsed_ms": 212.1718,
+        "imu_gaps": 0,
+        "records": 18400,
+        "records_per_second": 86722.17514297376
+    },
+    "hardware_verified": false,
+    "passed": true,
+    "synthetic_only": true
+}

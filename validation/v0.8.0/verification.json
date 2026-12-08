@@ -1,0 +1,257 @@
+{
+  "application_version": "0.8.0",
+  "release_build": "passed",
+  "qt_creator_debug_build": "passed",
+  "regression_suite": "7/7 passed",
+  "final_async_camera_startup_regression": "passed",
+  "real_hardware_capture_tested": false,
+  "backup": "D:\\WitWork\\WITStereoView_before_080_20261207",
+  "preview_layout": {
+    "application_version": "0.8.0",
+    "automatic_layout": true,
+    "clear": true,
+    "frame_fall_delta_control": true,
+    "hardware_started_by_check": false,
+    "image_conversion": true,
+    "jpeg_codec": true,
+    "left_crop": true,
+    "manual_usb_header_page_removed": true,
+    "mono_complete_frame": true,
+    "one_click_start_control": true,
+    "original_jpeg_metadata_and_decode": true,
+    "passed": true,
+    "per_event_timestamp_table": true,
+    "pinned_timestamps_and_live_return": true,
+    "resolution_filter_and_dedup": true,
+    "right_crop": true,
+    "small_window_saved": true,
+    "source_height": 1080,
+    "source_width": 3840,
+    "swap": true,
+    "synthetic_only": true,
+    "unified_video_recording_controls": true,
+    "window_saved": true,
+    "workspace_normal": {
+      "algorithm_depth_placeholders": true,
+      "footer_attached_to_bottom": true,
+      "grid_2x2": true,
+      "imu_overview": {
+        "accel_samples": 0,
+        "available": true,
+        "gyro_samples": 0,
+        "text": "等待实时 IMU 数据\n加速度 g：X —  Y —  Z —\n角速度 °/s：X —  Y —  Z —\nUTC：—"
+      },
+      "parameters_dialog_opens": true,
+      "passed": true,
+      "preview_visible": true,
+      "recording_below_connection": true,
+      "recording_clock": "录制时间  00:00:00.0",
+      "recording_directory_control": true
+    },
+    "workspace_small": {
+      "algorithm_depth_placeholders": true,
+      "footer_attached_to_bottom": true,
+      "grid_2x2": true,
+      "imu_overview": {
+        "accel_samples": 0,
+        "available": true,
+        "gyro_samples": 0,
+        "text": "等待实时 IMU 数据\n加速度 g：X —  Y —  Z —\n角速度 °/s：X —  Y —  Z —\nUTC：—"
+      },
+      "parameters_dialog_opens": true,
+      "passed": true,
+      "preview_visible": true,
+      "recording_below_connection": true,
+      "recording_clock": "录制时间  00:00:00.0",
+      "recording_directory_control": true
+    }
+  },
+  "sync_plots": {
+    "application_version": "0.8.0",
+    "automatic_layout": true,
+    "clear": true,
+    "curve_popup_tooltip_disabled": true,
+    "frame_fall_delta_control": true,
+    "hardware_started_by_check": false,
+    "image_conversion": true,
+    "jpeg_codec": true,
+    "left_crop": true,
+    "live_return_restores_follow_and_unpauses": true,
+    "manual_usb_header_page_removed": true,
+    "midpoint_calibration_and_markers": true,
+    "midpoint_check": {
+      "calibration": {
+        "absolute_timing_accuracy_verified": false,
+        "channels": [
+          {
+            "capture_session": 0,
+            "channel": 0,
+            "offset_ns": "4987500",
+            "p95_minus_p05_us": 0,
+            "pin": "PA15 / STROBE2",
+            "raw_minus_midpoint_us": 4987.5,
+            "reason": "",
+            "samples": 8,
+            "serial_epoch": 0,
+            "state": "ready",
+            "target_samples": 8
+          },
+          {
+            "capture_session": 0,
+            "channel": 1,
+            "offset_ns": "4986500",
+            "p95_minus_p05_us": 0,
+            "pin": "PB3 / STROBE1",
+            "raw_minus_midpoint_us": 4986.5,
+            "reason": "",
+            "samples": 8,
+            "serial_epoch": 0,
+            "state": "ready",
+            "target_samples": 8
+          }
+        ],
+        "conditions_confirmed": true,
+        "eye_mapping": "PA15/STROBE2 and PB3/STROBE1; not yet assigned to left/right",
+        "formula": "midpoint = rise + (fall-rise)/2; corrected = original - median(original-midpoint)",
+        "frame_pairing_verified": false,
+        "generation": 1,
+        "max_p95_minus_p05_us": 50,
+        "pairing_method": "complete exposure cycle containing original frame UTC",
+        "schema": 1
+      },
+      "csv_data_rows": 24,
+      "latest_corrected": [
+        {
+          "calibrated_frame_unix_ns": "1796083200288322500",
+          "calibrated_frame_utc": "2026-12-01 00:00:00.288322500Z",
+          "calibration_generation": 1,
+          "channel": 0,
+          "frame_pairing_verified": false,
+          "frame_seq": 84,
+          "local_receive_index": 12,
+          "offset_ns": "4987500",
+          "pin": "PA15 / STROBE2",
+          "raw_frame_utc": "2026-12-01 00:00:00.293310Z",
+          "state": "fixed_offset_estimate"
+        },
+        {
+          "calibrated_frame_unix_ns": "1796083200288323500",
+          "calibrated_frame_utc": "2026-12-01 00:00:00.288323500Z",
+          "calibration_generation": 1,
+          "channel": 1,
+          "frame_pairing_verified": false,
+          "frame_seq": 84,
+          "local_receive_index": 12,
+          "offset_ns": "4986500",
+          "pin": "PB3 / STROBE1",
+          "raw_frame_utc": "2026-12-01 00:00:00.293310Z",
+          "state": "fixed_offset_estimate"
+        }
+      ],
+      "midpoint_csv_verified": true,
+      "midpoint_markers": 24,
+      "synthetic_only": true
+    },
+    "mono_complete_frame": true,
+    "one_click_start_control": true,
+    "original_jpeg_metadata_and_decode": true,
+    "passed": true,
+    "per_event_timestamp_table": true,
+    "pinned_timestamps_and_live_return": true,
+    "raw_frame_hover_includes_both_calculated_timestamps": true,
+    "resolution_filter_and_dedup": true,
+    "right_crop": true,
+    "small_window_saved": true,
+    "source_height": 1080,
+    "source_width": 3840,
+    "swap": true,
+    "synthetic_event_rows": 62,
+    "synthetic_only": true,
+    "unified_video_recording_controls": true,
+    "window_saved": true,
+    "workspace_normal": {
+      "algorithm_depth_placeholders": true,
+      "footer_attached_to_bottom": true,
+      "grid_2x2": true,
+      "imu_overview": {
+        "accel_samples": 0,
+        "available": true,
+        "gyro_samples": 0,
+        "text": "等待实时 IMU 数据\n加速度 g：X —  Y —  Z —\n角速度 °/s：X —  Y —  Z —\nUTC：—"
+      },
+      "parameters_dialog_opens": true,
+      "passed": true,
+      "preview_visible": false,
+      "recording_below_connection": true,
+      "recording_clock": "录制时间  00:00:00.0",
+      "recording_directory_control": true
+    },
+    "workspace_small": {
+      "algorithm_depth_placeholders": true,
+      "footer_attached_to_bottom": true,
+      "grid_2x2": true,
+      "imu_overview": {
+        "accel_samples": 0,
+        "available": true,
+        "gyro_samples": 0,
+        "text": "等待实时 IMU 数据\n加速度 g：X —  Y —  Z —\n角速度 °/s：X —  Y —  Z —\nUTC：—"
+      },
+      "parameters_dialog_opens": true,
+      "passed": true,
+      "preview_visible": false,
+      "recording_below_connection": true,
+      "recording_clock": "录制时间  00:00:00.0",
+      "recording_directory_control": true
+    }
+  },
+  "functional_checks": {
+    "empty_recording": {
+      "empty_session_directories": 0,
+      "recording_started_without_devices": false
+    },
+    "hardware_started": false,
+    "metadata_backlog": {
+      "dropped_gui_headers": 4,
+      "input_frames": 4100,
+      "recorded_timestamp_rows": 4100,
+      "recorded_video_frames": 4100,
+      "retained_gui_headers": 4096
+    },
+    "preview_imu_sidebar": {
+      "accel_samples": 117,
+      "available": true,
+      "gyro_samples": 117,
+      "text": "文件回放 / 末次数据 · #36662 · 39.6 °C\n加速度 g：X -0.2117    Y -0.0026    Z 0.9788\n角速度 °/s：X 0.0000    Y -0.1985    Z 0.1221\nUTC：2026-12-01 00:00:22.325352Z\n模拟 UTC · 累计 117 条"
+    },
+    "preview_vs_latest_header": {
+      "dashboard_after_older_preview": "最新接收帧元数据（独立于预览刷新）\n设备帧号：42\n设备时间：2026-12-01 00:00:00.123456Z\n来源：JPEG APP0 / ASCII seq+utc\n状态：ASCII 帧时间已解析\nAPP0 段数：2\n媒体样本时间：未提供（100ns，非 UTC）",
+      "dashboard_before_preview": "最新接收帧元数据（独立于预览刷新）\n设备帧号：42\n设备时间：2026-12-01 00:00:00.123456Z\n来源：JPEG APP0 / ASCII seq+utc\n状态：ASCII 帧时间已解析\nAPP0 段数：2\n媒体样本时间：未提供（100ns，非 UTC）",
+      "latest_header_regression_fixed": true,
+      "newest_received_frame": 42
+    },
+    "production_sources_modified": true,
+    "recording_directory": {
+      "idle_clock_ms": 0,
+      "invalid_directory_rejected": true,
+      "preselect_before_connect": true,
+      "remembered": true
+    },
+    "reproductions_completed": true,
+    "serial_connection_scopes": {
+      "appended_imu_rows": 2,
+      "connection_epochs": [
+        0,
+        0
+      ],
+      "connection_ids": [
+        1,
+        2
+      ],
+      "csv": "host_mono_ns,receive_source,serial_connection_id,seq,epoch,device_time_us,utc_valid,utc_unix_us,utc,simulated,drdy_timestamp_valid,odr_hz,temperature_c,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,sequence_gap\n\"9763655750800\",\"file_replay\",\"1\",\"0\",\"0\",\"1000\",\"1\",\"1796083200000000\",\"2026-12-01 00:00:00.000000Z\",\"1\",\"0\",\"2000\",\"25\",\"0\",\"0\",\"0\",\"0\",\"0\",\"0\",\"0\"\n\"9763658187000\",\"file_replay\",\"2\",\"0\",\"0\",\"1000\",\"1\",\"1796083200000000\",\"2026-12-01 00:00:00.000000Z\",\"1\",\"0\",\"2000\",\"25\",\"0\",\"0\",\"0\",\"0\",\"0\",\"0\",\"0\"\n",
+      "test_source": "two deterministic file-replay worker runs; the decoder is also constructed per live connection"
+    },
+    "synthetic_only": true
+  },
+  "release_matches_dist": true,
+  "release_sha256": "d2279f7eb2398906488c5b64a9bfe1f178f504c434f26efd15b2f9a51847171d"
+}

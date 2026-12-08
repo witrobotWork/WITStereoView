@@ -1,0 +1,23 @@
+{
+    "device": "Integrated Camera",
+    "elapsed_ms": 0,
+    "errors": [
+        "未找到请求的视频分辨率：3840x1080"
+    ],
+    "frame_height": -1,
+    "frame_width": -1,
+    "frames": 0,
+    "image_conversion_ok": false,
+    "passed": false,
+    "requested_format": {
+        "height": -1,
+        "max_fps": 0,
+        "min_fps": 0,
+        "pixel_format": "",
+        "target_fps": 60,
+        "width": -1
+    },
+    "samples": [
+    ],
+    "window_saved": true
+}

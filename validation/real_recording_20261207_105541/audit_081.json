@@ -1,0 +1,163 @@
+{
+ "recording_directory": "C:\\Users\\itluk\\Desktop\\录制效果\\WIT_Sync_20261207_105541_120_5baa7d",
+ "application_version": "0.8.0",
+ "video": {
+  "frames": 12754,
+  "span_s": 212.464,
+  "fps": 60.029,
+  "sequence_gaps": 0,
+  "segments": 3,
+  "device_interval_us": {
+   "mean": 16660.03,
+   "std": 39.1,
+   "p05": 16600.0,
+   "p95": 16710.0
+  },
+  "frame_timestamp_grid_us": 10
+ },
+ "exposure": {
+  "0": {
+   "pin": "PA15 / STROBE2",
+   "paired_frames": 12753,
+   "high_us": 9971.0,
+   "raw_minus_midpoint": {
+    "median": 5169.5,
+    "std": 34.5,
+    "p95_minus_p05": 84.0
+   },
+   "frame_minus_fall": {
+    "median": 184.0,
+    "p05": 137.0,
+    "p95": 221.0,
+    "p95_minus_p05": 84.0
+   },
+   "calibration_states": [
+    "invalidated"
+   ]
+  },
+  "1": {
+   "pin": "PB3 / STROBE1",
+   "paired_frames": 12753,
+   "high_us": 9971.0,
+   "raw_minus_midpoint": {
+    "median": 5171.5,
+    "std": 34.5,
+    "p95_minus_p05": 84.0
+   },
+   "frame_minus_fall": {
+    "median": 186.0,
+    "p05": 139.0,
+    "p95": 223.0,
+    "p95_minus_p05": 84.0
+   },
+   "calibration_states": [
+    "invalidated"
+   ]
+  }
+ },
+ "channel_delta_us": {
+  "mean": -2.16,
+  "std": 0.34,
+  "corr": 1.0
+ },
+ "summary": {
+  "relation_counts": {
+   "after_fall_before_next_rise": 25370,
+   "inside_high": 136,
+   "no_complete_edge_coverage": 2
+  },
+  "comparison_rows": 25508,
+  "frames_received": 12754,
+  "edges_received": 51017,
+  "imu_sequence_gaps": 5,
+  "crc_errors": 4,
+  "edge_sequence_gaps": 0,
+  "driver_overruns": 0,
+  "exposure_edge_queue_dropped": 0,
+  "midpoint_calibration": {
+   "absolute_timing_accuracy_verified": false,
+   "channels": [
+    {
+     "capture_session": 0,
+     "channel": 0,
+     "offset_ns": "0",
+     "p95_minus_p05_us": 0,
+     "pin": "PA15 / STROBE2",
+     "raw_minus_midpoint_us": 0,
+     "reason": "串口连接变化",
+     "samples": 0,
+     "serial_epoch": 0,
+     "state": "invalidated",
+     "target_samples": 120
+    },
+    {
+     "capture_session": 0,
+     "channel": 1,
+     "offset_ns": "0",
+     "p95_minus_p05_us": 0,
+     "pin": "PB3 / STROBE1",
+     "raw_minus_midpoint_us": 0,
+     "reason": "串口连接变化",
+     "samples": 0,
+     "serial_epoch": 0,
+     "state": "invalidated",
+     "target_samples": 120
+    }
+   ],
+   "conditions_confirmed": true,
+   "eye_mapping": "PA15/STROBE2 and PB3/STROBE1; not yet assigned to left/right",
+   "formula": "midpoint = rise + (fall-rise)/2; corrected = original - median(original-midpoint)",
+   "frame_pairing_verified": false,
+   "generation": 0,
+   "max_p95_minus_p05_us": 50,
+   "pairing_method": "complete exposure cycle containing original frame UTC",
+   "schema": 1
+  },
+  "recording_completed_normally": true,
+  "frame_timestamp_event_confirmed": false,
+  "measured_sync_accuracy_us": null
+ },
+ "imu": {
+  "samples": 341168,
+  "rate_hz": 1605.8,
+  "dt_p50_us": 600.0,
+  "max_gap_us": 1900,
+  "odr_hz": 1600
+ },
+ "mcu_status_last": {
+  "uptime_ms": 1934903,
+  "imu_overruns": 75,
+  "pps_count": 1935,
+  "channels": [
+   {
+    "pin": "PA15 / STROBE2",
+    "period_us": 16660,
+    "high_us": 9971,
+    "duty_percent": 59.85,
+    "overruns": 0,
+    "invalid": 0
+   },
+   {
+    "pin": "PB3 / STROBE1",
+    "period_us": 16660,
+    "high_us": 9970.875,
+    "duty_percent": 59.849,
+    "overruns": 0,
+    "invalid": 0
+   }
+  ]
+ },
+ "verdict": {
+  "video_60fps_no_drop": true,
+  "every_frame_paired_to_both_strobe_channels": true,
+  "calibration_model_ready": false,
+  "calibration_samples": [
+   0,
+   0
+  ],
+  "measured_p95_minus_p05_us": 84.0,
+  "gate_us": 50,
+  "gate_met": false,
+  "corrected_frame_time_recorded": false
+ }
+}

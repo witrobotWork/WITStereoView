@@ -1,0 +1,259 @@
+#include "protocols.h"
+#include <QtEndian>
+#include <QDateTime>
+#include <QTimeZone>
+#include <QFile>
+#include <QRegularExpression>
+#include <chrono>
+
+namespace {
+quint8 u8(QByteArrayView b,qsizetype at) {return quint8(b[at]);}
+quint16 u16(QByteArrayView b,qsizetype at) {return qFromLittleEndian<quint16>(b.data()+at);}
+quint32 u32(QByteArrayView b,qsizetype at) {return qFromLittleEndian<quint32>(b.data()+at);}
+quint64 u64(QByteArrayView b,qsizetype at) {return qFromLittleEndian<quint64>(b.data()+at);}
+qint16 i16(QByteArrayView b,qsizetype at) {return qint16(u16(b,at));}
+bool validUtc(quint64 utc) {return utc>=946684800000000ULL&&utc<4102444800000000ULL;}
+QJsonArray triple(QByteArrayView b,int at,double scale) {return {i16(b,at)/scale,i16(b,at+2)/scale,i16(b,at+4)/scale};}
+QString channelName(int ch) {return ch==0?QStringLiteral("PA15 / STROBE2"):ch==1?QStringLiteral("PB3 / STROBE1"):QStringLiteral("CH%1").arg(ch);}
+qint64 dateUs(int year,int month,int day,int hour,int minute,int second,const QString &fraction) {
+    const QDate date(year,month,day); const QTime time(hour,minute,second);
+    if(!date.isValid()||!time.isValid()) return -1;
+    return QDateTime(date,time,QTimeZone::UTC).toSecsSinceEpoch()*1000000+fraction.leftJustified(6,'0').toLongLong();
+}
+}
+namespace Protocol {
+qint64 monotonicNs() {return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+QString utcText(qint64 us) {
+    if(us<0) return QStringLiteral("无效");
+    return QDateTime::fromSecsSinceEpoch(us/1000000,QTimeZone::UTC).toString("yyyy-MM-dd HH:mm:ss")+
+        QStringLiteral(".%1Z").arg(us%1000000,6,10,QChar('0'));
+}
+QString utcNanosecondsText(qint64 ns) {
+    if(ns<0) return QStringLiteral("无效");
+    return utcText(ns/1000).chopped(1)+QStringLiteral("%1Z").arg(ns%1000,3,10,QChar('0'));
+}
+quint16 crc16(QByteArrayView bytes) {
+    static const auto table=[] {
+        std::array<quint16,256> values{};
+        for(int value=0;value<256;++value) {
+            quint16 crc=quint16(value<<8);
+            for(int bit=0;bit<8;++bit) crc=crc&0x8000?quint16((crc<<1)^0x1021):quint16(crc<<1);
+            values[value]=crc;
+        }
+        return values;
+    }();
+    quint16 crc=0xffff;
+    for(char c:bytes) crc=quint16((crc<<8)^table[quint8((crc>>8)^quint8(c))]);
+    return crc;
+}
+void SerialDecoder::resetClock() {
+    ++epoch; m_haveImu=false; m_tickWrap=0; m_haveEdge.fill(false);
+}
+QVector<QJsonObject> SerialDecoder::feed(QByteArrayView bytes,qint64 receivedNs) {
+    m_buffer.append(bytes.data(),bytes.size());
+    QVector<QJsonObject> out;
+    if(m_buffer.size()>2*1024*1024) {const auto drop=m_buffer.size()-1024*1024; skipped+=drop; m_buffer.remove(0,drop);}
+    qsizetype cursor=0;
+    while(m_buffer.size()-cursor>=2) {
+        const QByteArrayView view(m_buffer.constData()+cursor,m_buffer.size()-cursor);
+        const auto header=u16(view,0); int size=0;
+        if(header==0x56aa||header==0x55aa) size=36;
+        else if(header==0x5aa5||header==0x5ba5) {
+            if(view.size()<4) break;
+            if(header==0x5aa5&&u8(view,2)>=1&&u8(view,2)<=3&&u8(view,3)==112) size=112;
+            if(header==0x5ba5&&u8(view,2)==1&&u8(view,3)==36) size=36;
+            if(!size) {++cursor; ++skipped; continue;}
+        } else {++cursor; ++skipped; continue;}
+        if(view.size()<size) break;
+        const auto raw=view.first(size);
+        if(crc16(raw.first(size-2))!=u16(raw,size-2)) {++badCrc; ++cursor; continue;}
+        cursor+=size;
+        QJsonObject r{{"host_mono_ns",receivedNs},{"raw_hex",QString::fromLatin1(raw.toByteArray().toHex())},{"crc_valid",true}};
+        if(header==0x5aa5) {
+            const quint32 uptime=u32(raw,4);
+            if(m_haveUptime&&uptime<m_lastUptime&&m_lastUptime-uptime<0x80000000U) resetClock();
+            m_haveUptime=true; m_lastUptime=uptime;
+            m_temperatureScale=u8(raw,2)>=2?128.0:132.48;
+            r["kind"]="status"; r["version"]=u8(raw,2);
+            const char *names[]={"uptime_ms","capture_tick_hz","core_hz","pps_count","rmc_dma_count","utc_fault","imu_samples","imu_overruns","imu_tx_busy","uart0_rx_bytes_or_v1_clock_error"};
+            for(int i=0;i<10;++i) r[names[i]]=qint64(u32(raw,4+i*4));
+            r["report_drops"]=u16(raw,108);
+            QJsonArray channels; const double hz=u32(raw,8);
+            const char *fields[]={"status","period_ticks","high_ticks","edges","cycles","invalid","overruns","level"};
+            for(int ch=0;ch<2;++ch) {
+                QJsonObject c{{"name",channelName(ch)}};
+                for(int i=0;i<8;++i) c[fields[i]]=qint64(u32(raw,44+ch*32+i*4));
+                const double period=c["period_ticks"].toDouble(),high=c["high_ticks"].toDouble();
+                const bool valid=c["status"].toInt()==2&&hz>0&&period>0;
+                c["valid"]=valid;
+                if(valid) {c["frequency_hz"]=hz/period; c["period_us"]=period*1e6/hz; c["high_us"]=high*1e6/hz; c["duty_percent"]=high*100/period;}
+                channels.append(c);
+            }
+            r["channels"]=channels;
+        } else if(header==0x5ba5) {
+            const int ch=u8(raw,6),flags=u8(raw,7); const quint16 seq=u16(raw,4); const quint64 ticks=u64(raw,8),utc=u64(raw,16);
+            if(ch>1||(flags&~7)) {skipped+=size; continue;}
+            if(m_haveEdge[ch]&&ticks<m_edgeTicks[ch]) resetClock();
+            int gap=0;
+            if(m_haveEdge[ch]) {const quint16 delta=quint16(seq-m_edgeSeq[ch]); if(!delta) ++duplicates; else if(delta<0x8000) {gap=delta-1; edgeMissing+=gap;} else resetClock();}
+            m_haveEdge[ch]=true; m_edgeSeq[ch]=seq; m_edgeTicks[ch]=ticks;
+            const bool valid=(flags&2)&&validUtc(utc);
+            r["kind"]="edge"; r["seq"]=seq; r["channel"]=ch; r["pin"]=channelName(ch); r["flags"]=flags;
+            r["rising"]=(flags&1)!=0; r["mcu_ticks"]=QString::number(ticks); r["device_time_us"]=double(ticks)/8.0;
+            r["device_time_us_exact"]=QStringLiteral("%1.%2").arg(ticks/8).arg((ticks%8)*125,3,10,QChar('0'));
+            r["utc_valid"]=valid; r["utc_unix_us_raw"]=QString::number(utc);
+            if(valid) {r["utc_unix_us"]=qint64(utc); if(m_formatUtc) r["utc"]=utcText(qint64(utc));}
+            r["simulated"]=(flags&4)!=0; r["sequence_gap"]=gap;
+            r["uart_dropped"]=qint64(u32(raw,24)); r["capture_overruns"]=qint64(u32(raw,28));
+        } else {
+            const quint16 seq=u16(raw,2); const quint32 tick=u32(raw,4);
+            if(m_haveImu&&tick<m_lastTick) {if(m_lastTick-tick>0x80000000U) m_tickWrap+=quint64(1)<<32; else resetClock();}
+            int gap=0;
+            if(m_haveImu) {const quint16 delta=quint16(seq-m_lastSeq); if(!delta) ++duplicates; else if(delta<0x8000) {gap=delta-1; imuMissing+=gap;} else resetClock();}
+            m_haveImu=true; m_lastSeq=seq; m_lastTick=tick;
+            r["kind"]="imu"; r["seq"]=seq; r["device_tick_100us"]=qint64(tick); r["device_time_us"]=qint64((m_tickWrap+tick)*100);
+            r["sequence_gap"]=gap; r["accel_g"]=triple(raw,8,8192.0); r["gyro_dps"]=triple(raw,14,65.5);
+            r["temperature_c"]=i16(raw,28)/(header==0x56aa?128.0:m_temperatureScale)+25;
+            const quint64 utc=u64(raw,20); const int flags=u16(raw,30);
+            const bool valid=header==0x56aa&&(flags&1)&&validUtc(utc);
+            r["utc_valid"]=valid; r["protocol_version"]=header==0x56aa?3:2;
+            if(header==0x56aa) {
+                r["utc_unix_us_raw"]=QString::number(utc); r["flags"]=flags; r["odr_hz"]=u16(raw,32);
+                r["simulated"]=(flags&2)!=0; r["drdy_timestamp_valid"]=(flags&4)!=0;
+                if(valid) {r["utc_unix_us"]=qint64(utc); if(m_formatUtc) r["utc"]=utcText(qint64(utc));}
+            } else {r["legacy_camera_ticks"]=QJsonArray{qint64(u32(raw,20)),qint64(u32(raw,24))}; r["legacy_camera_counts"]=QJsonArray{u16(raw,30),u16(raw,32)};}
+        }
+        r["epoch"]=qint64(epoch); out.append(r);
+    }
+    if(cursor) m_buffer.remove(0,cursor);
+    return out;
+}
+
+qint64 FrameMetadata::unixUs(bool epoch2000) const {
+    if(source=="JPEG APP0 / AVI1 / PPS1") return (qint64(ppsSeconds)+(epoch2000?946684800LL:0LL))*1000000+subUs;
+    return asciiUnixUs;
+}
+QJsonObject FrameMetadata::json(bool epoch2000) const {
+    QJsonObject r{{"host_mono_ns",receivedNs},{"local_receive_index",qint64(localIndex)},{"capture_session",qint64(captureSession)},{"source",source},{"parse_state",state},
+        {"sequence_valid",sequenceValid},{"frame_time_valid",frameTimeValid},{"reference_only",referenceOnly},
+        {"app0_count",app0Count},{"uvc_payload_header_available",false},{"media_time_100ns",mediaTime100ns}};
+    if(sequenceValid) r["device_frame_seq"]=qint64(sequence);
+    if(frameTimeValid||referenceOnly) {r["device_unix_us"]=unixUs(epoch2000); r["device_utc"]=utcText(unixUs(epoch2000));}
+    if(source=="JPEG APP0 / AVI1 / PPS1") {r["pps_seconds"]=qint64(ppsSeconds); r["pps_sub_us"]=qint64(subUs); r["pps_epoch"]=epoch2000?"2000":"unix"; r["exposure_event_confirmed"]=false;}
+    QJsonArray parts; for(const auto &b:app0) parts.append(QString::fromLatin1(b.toHex())); r["app0_hex"]=parts;
+    return r;
+}
+QString FrameMetadata::previewText(bool epoch2000) const {
+    return QStringLiteral("帧号：%1\n%2").arg(sequenceValid?QString::number(sequence):QStringLiteral("未提供"),
+        frameTimeValid?utcText(unixUs(epoch2000)):referenceOnly?QStringLiteral("仅 PPS 秒参考"):QStringLiteral("设备时间：未提供"));
+}
+bool mjpgSampleComplete(QByteArrayView jpeg) {
+    if(jpeg.size()<256) return false;
+    const auto *p=reinterpret_cast<const uchar*>(jpeg.data());
+    if(p[0]!=0xff||p[1]!=0xd8) return false;
+    if(p[jpeg.size()-2]!=0xff||p[jpeg.size()-1]!=0xd9) return false;
+    for(qsizetype i=2;i+1<jpeg.size();++i) {
+        if(p[i]!=0xff) continue;
+        const uchar marker=p[i+1];
+        if(marker==0xda) return false;                       // scan starts before any SOF
+        if(marker==0xc0||marker==0xc1||marker==0xc2) return true;
+    }
+    return false;
+}
+FrameMetadata jpegMetadata(QByteArrayView jpeg) {
+    FrameMetadata result; result.state=QStringLiteral("APP0 未提供");
+    if(jpeg.size()<2||u8(jpeg,0)!=0xff||u8(jpeg,1)!=0xd8) {result.state=QStringLiteral("不是原始 JPEG"); return result;}
+    qsizetype at=2;
+    while(at<jpeg.size()) {
+        if(at>1024*1024||u8(jpeg,at)!=0xff) {result.state=QStringLiteral("JPEG 头无效"); return result;}
+        while(at<jpeg.size()&&u8(jpeg,at)==0xff) ++at;
+        if(at>=jpeg.size()) {result.state=QStringLiteral("JPEG 头截断"); return result;}
+        const int marker=u8(jpeg,at++);
+        if(marker==0xda||marker==0xd9) break;
+        if(marker==1||(marker>=0xd0&&marker<=0xd7)) continue;
+        if(at+2>jpeg.size()) {result.state=QStringLiteral("JPEG 长度截断"); return result;}
+        const qsizetype length=qFromBigEndian<quint16>(jpeg.data()+at);
+        if(length<2||at+length>jpeg.size()) {result.state=QStringLiteral("JPEG 段长度无效"); return result;}
+        if(marker==0xe0) {++result.app0Count; result.app0.append(jpeg.sliced(at+2,length-2).toByteArray());}
+        at+=length;
+    }
+    int ppsMatches=0;
+    for(const auto &part:result.app0) {
+        if(part.size()>=34&&part.startsWith("AVI1")&&part.mid(18,4)=="PPS1") {
+            ++ppsMatches; result.sequence=u32(part,30); result.sequenceValid=true;
+            result.ppsSeconds=u32(part,22); result.subUs=u32(part,26); result.source="JPEG APP0 / AVI1 / PPS1";
+            result.frameTimeValid=part.size()>=62&&result.subUs<1000000;
+        }
+    }
+    if(ppsMatches>1) {result.sequenceValid=false; result.frameTimeValid=false; result.state=QStringLiteral("PPS1 多候选，未选择"); return result;}
+    if(ppsMatches==1) {result.state=result.frameTimeValid?QStringLiteral("PPS1 已解析，曝光事件定义待确认"):QStringLiteral("已解析帧号，PPS1 时间不完整或无效"); return result;}
+    static const QRegularExpression ascii(QStringLiteral("seq\\s*=\\s*(\\d+)\\s+utc\\s*=\\s*(\\d{4})-(\\d{2})-(\\d{2})[ T](\\d{2}):(\\d{2}):(\\d{2})\\.(\\d{1,6})(?!\\d)"));
+    static const QRegularExpression rmc(QStringLiteral("\\$([A-Z]{2}RMC,[^\\r\\n\\x00$]*?)\\*([0-9A-Fa-f]{2})"));
+    int matches=0; FrameMetadata candidate=result;
+    for(const auto &part:result.app0) {
+        auto iterator=ascii.globalMatch(QString::fromLatin1(part));
+        while(iterator.hasNext()) {
+            auto m=iterator.next(); const qint64 us=dateUs(m.captured(2).toInt(),m.captured(3).toInt(),m.captured(4).toInt(),m.captured(5).toInt(),m.captured(6).toInt(),m.captured(7).toInt(),m.captured(8));
+            bool seqOk=false; const auto seq=m.captured(1).toULongLong(&seqOk);
+            if(us<0||!seqOk||seq>0xffffffffULL) continue;
+            ++matches; candidate.sequenceValid=true; candidate.sequence=quint32(seq); candidate.frameTimeValid=true;
+            candidate.asciiUnixUs=us; candidate.source="JPEG APP0 / ASCII seq+utc";
+        }
+    }
+    if(matches==1) {candidate.state=QStringLiteral("ASCII 帧时间已解析"); return candidate;}
+    if(matches>1) {result.state=QStringLiteral("ASCII 多候选，未选择"); return result;}
+    for(const auto &part:result.app0) {
+        auto iterator=rmc.globalMatch(QString::fromLatin1(part));
+        while(iterator.hasNext()) {
+            const auto m=iterator.next(); const auto body=m.captured(1).toLatin1(); int checksum=0; for(char ch:body) checksum^=quint8(ch);
+            if(checksum!=m.captured(2).toInt(nullptr,16)) continue;
+            const auto fields=body.split(','); if(fields.size()<10) continue;
+            const auto clock=fields[1].split('.'); const auto time=clock[0],day=fields[9];
+            static const QRegularExpression digits(QStringLiteral("^\\d{6}$"));
+            if(!digits.match(QString::fromLatin1(time)).hasMatch()||!digits.match(QString::fromLatin1(day)).hasMatch()) continue;
+            const QString fraction=clock.size()==2?QString::fromLatin1(clock[1]):QString();
+            if(fraction.size()>6||!QRegularExpression(QStringLiteral("^\\d*$")).match(fraction).hasMatch()) continue;
+            const qint64 us=dateUs(2000+day.mid(4,2).toInt(),day.mid(2,2).toInt(),day.left(2).toInt(),time.left(2).toInt(),time.mid(2,2).toInt(),time.mid(4,2).toInt(),fraction);
+            if(us<0) continue;
+            ++matches; candidate.referenceOnly=true; candidate.asciiUnixUs=us; candidate.source="JPEG APP0 / NMEA RMC";
+        }
+    }
+    if(matches==1) {candidate.state=QStringLiteral("仅 PPS 秒参考，不是逐帧时间"); return candidate;}
+    result.state=matches>1?QStringLiteral("RMC 多候选，未选择"):result.app0Count?QStringLiteral("APP0 无已确认时间字段"):QStringLiteral("APP0 未提供");
+    return result;
+}
+QJsonObject uvcHeader(QByteArrayView data,double clockHz) {
+    const auto fail=[](const QString &why){return QJsonObject{{"valid",false},{"error",why}};};
+    if(data.size()<2) return fail(QStringLiteral("UVC 头至少需要 2 字节"));
+    const int length=u8(data,0),flags=u8(data,1);
+    if(length<2||length>data.size()) return fail(QStringLiteral("bHeaderLength 超出数据长度"));
+    int at=2;
+    QJsonObject result{{"valid",true},{"header_length",length},{"fid",flags&1},{"eof",bool(flags&2)},{"pts_present",bool(flags&4)},
+        {"scr_present",bool(flags&8)},{"error_flag",bool(flags&0x40)},{"end_of_header",bool(flags&0x80)},
+        {"time_domain","uvc_device_clock"},{"utc",QJsonValue::Null},{"header_hex",QString::fromLatin1(data.first(length).toByteArray().toHex())}};
+    if(flags&4) {if(at+4>length) return fail(QStringLiteral("PTS 标志与头长度不符")); const auto ticks=u32(data,at); result["pts_ticks"]=qint64(ticks); if(clockHz>0) result["pts_seconds"]=ticks/clockHz; at+=4;}
+    if(flags&8) {if(at+6>length) return fail(QStringLiteral("SCR 标志与头长度不符")); result["scr_stc_ticks"]=qint64(u32(data,at)); result["scr_usb_sof"]=u16(data,at+4)&0x7ff; at+=6;}
+    result["extension_hex"]=QString::fromLatin1(data.sliced(at,length-at).toByteArray().toHex());
+    result["note"]=QStringLiteral("FID 为 1 位翻转标记；PTS/SCR 不是 UTC，也不提供设备逐帧序号");
+    return result;
+}
+QJsonObject serialFileReport(const QString &path) {
+    QFile file(path); if(!file.open(QIODevice::ReadOnly)) return {{"passed",false},{"error",file.errorString()}};
+    SerialDecoder decoder; quint64 imus=0,edges=0,statuses=0,bytes=0; QJsonObject lastImu,lastStatus; QJsonArray recentEdges;
+    while(!file.atEnd()) {
+        const auto chunk=file.read(65536); if(chunk.isEmpty()&&file.error()!=QFile::NoError) return {{"passed",false},{"error",file.errorString()}};
+        bytes+=chunk.size();
+        for(const auto &record:decoder.feed(chunk)) {
+            const auto kind=record["kind"].toString();
+            if(kind=="imu") {++imus; lastImu=record;}
+            else if(kind=="edge") {++edges; recentEdges.append(record); if(recentEdges.size()>80) recentEdges.removeFirst();}
+            else {++statuses; lastStatus=record;}
+        }
+    }
+    return {{"passed",imus+edges+statuses>0},{"mode","file_replay_not_live"},{"bytes",qint64(bytes)},
+        {"imu_count",qint64(imus)},{"edge_count",qint64(edges)},{"status_count",qint64(statuses)},
+        {"crc_errors",qint64(decoder.badCrc)},{"skipped_bytes",qint64(decoder.skipped)},{"pending_bytes",qint64(decoder.pendingBytes())},
+        {"imu_sequence_gaps",qint64(decoder.imuMissing)},{"edge_sequence_gaps",qint64(decoder.edgeMissing)},
+        {"last_imu",lastImu},{"last_status",lastStatus},{"recent_edges",recentEdges}};
+}
+}

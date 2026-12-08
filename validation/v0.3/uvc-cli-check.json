@@ -1,0 +1,19 @@
+{
+    "end_of_header": true,
+    "eof": true,
+    "error_flag": false,
+    "extension_hex": "",
+    "fid": 1,
+    "header_hex": "0c8f40e2010006120f00ff07",
+    "header_length": 12,
+    "note": "FID 为 1 位翻转标记；PTS/SCR 不是 UTC，也不提供设备逐帧序号",
+    "passed": true,
+    "pts_present": true,
+    "pts_ticks": 123456,
+    "scr_present": true,
+    "scr_stc_ticks": 987654,
+    "scr_usb_sof": 2047,
+    "time_domain": "uvc_device_clock",
+    "utc": null,
+    "valid": true
+}

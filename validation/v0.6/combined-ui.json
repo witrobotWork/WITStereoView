@@ -1,0 +1,19 @@
+{
+    "automatic_layout": true,
+    "clear": true,
+    "hardware_started_by_check": false,
+    "image_conversion": true,
+    "jpeg_codec": true,
+    "left_crop": true,
+    "mono_complete_frame": true,
+    "one_click_start_control": true,
+    "original_jpeg_metadata_and_decode": true,
+    "passed": true,
+    "resolution_filter_and_dedup": true,
+    "right_crop": true,
+    "source_height": 1080,
+    "source_width": 3840,
+    "swap": true,
+    "synthetic_only": true,
+    "window_saved": true
+}

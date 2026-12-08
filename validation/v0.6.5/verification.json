@@ -1,0 +1,15 @@
+{
+  "application_version": "0.6.5",
+  "debug_and_release_builds": "passed",
+  "full_suites": "6/6 passed in Debug and Release",
+  "final_layout_startup_regression": "passed in Debug and Release",
+  "deployed_gui_checks": "frame hover with both computed UTCs, calibration/CSV, delayed start/cancel/failure all passed",
+  "deployed_max_button_return_ms": 3.1768,
+  "deployed_max_heartbeat_gap_ms": 23.3697,
+  "release_matches_dist": true,
+  "source_path_and_qt_ninja_correct": true,
+  "resources_unchanged": true,
+  "real_camera_cold_start_tested": false,
+  "backup": "D:\\WitWork\\WITStereoView_before_065_20261204_105821",
+  "release_sha256": "9f5aceb4ed2958137586e7cbe3d92ac4de7db6a17760f984b1f526174b2050b8"
+}

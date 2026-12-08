@@ -1,0 +1,17 @@
+{
+    "application_version": "0.6.5",
+    "cancel_suppresses_stale_success": true,
+    "close_during_start_is_async": true,
+    "driver_calls_off_gui_thread": true,
+    "error": "",
+    "failure_logged_and_retry_enabled": true,
+    "first_frame_and_open_are_distinct": true,
+    "hardware_started": false,
+    "max_button_return_ms": 3.1768,
+    "max_heartbeat_gap_ms": 23.3697,
+    "no_first_frame_wait_logged": true,
+    "passed": true,
+    "synthetic_only": true,
+    "ui_heartbeats": 450,
+    "window_saved": true
+}

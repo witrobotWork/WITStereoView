@@ -1,0 +1,24 @@
+{
+    "app0_count": 1,
+    "app0_hex": [
+        "41564931000101010078007800000000000050505331d1caa032a4e20a00100900004c004a001f847c00110003064a7db1004a7db100dc02dc020e0e1306"
+    ],
+    "capture_session": 0,
+    "device_frame_seq": 2320,
+    "device_unix_us": 1796083281713380,
+    "device_utc": "2026-12-01 00:01:21.713380Z",
+    "exposure_event_confirmed": false,
+    "frame_time_valid": true,
+    "host_mono_ns": 0,
+    "local_receive_index": 0,
+    "media_time_100ns": -1,
+    "parse_state": "PPS1 已解析，曝光事件定义待确认",
+    "passed": true,
+    "pps_epoch": "2000",
+    "pps_seconds": 849398481,
+    "pps_sub_us": 713380,
+    "reference_only": false,
+    "sequence_valid": true,
+    "source": "JPEG APP0 / AVI1 / PPS1",
+    "uvc_payload_header_available": false
+}

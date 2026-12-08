@@ -1,0 +1,59 @@
+#pragma once
+#include <QByteArray>
+#include <QByteArrayView>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QVector>
+#include <array>
+
+namespace Protocol {
+qint64 monotonicNs();
+QString utcText(qint64 unixUs);
+QString utcNanosecondsText(qint64 unixNs);
+quint16 crc16(QByteArrayView bytes);
+
+// CRC-checked binary mixed stream: AA56/AA55 IMU, A55A status, A55B edges.
+class SerialDecoder {
+public:
+    explicit SerialDecoder(bool formatUtc=true):m_formatUtc(formatUtc) {}
+    QVector<QJsonObject> feed(QByteArrayView bytes,qint64 receivedNs=0);
+    quint64 badCrc=0,skipped=0,imuMissing=0,edgeMissing=0,duplicates=0;
+    quint32 epoch=0;
+    qsizetype pendingBytes() const {return m_buffer.size();}
+private:
+    bool m_formatUtc=true;
+    void resetClock();
+    QByteArray m_buffer;
+    bool m_haveImu=false,m_haveUptime=false;
+    quint16 m_lastSeq=0;
+    quint32 m_lastTick=0,m_lastUptime=0;
+    quint64 m_tickWrap=0;
+    double m_temperatureScale=128.0;
+    std::array<bool,256> m_haveEdge{};
+    std::array<quint16,256> m_edgeSeq{};
+    std::array<quint64,256> m_edgeTicks{};
+};
+
+struct FrameMetadata {
+    quint64 localIndex=0;
+    quint64 captureSession=0;
+    qint64 receivedNs=0,mediaTime100ns=-1;
+    bool sequenceValid=false,frameTimeValid=false,referenceOnly=false;
+    quint32 sequence=0,ppsSeconds=0,subUs=0;
+    qint64 asciiUnixUs=0;
+    int app0Count=0;
+    QString source,state;
+    QVector<QByteArray> app0;
+    qint64 unixUs(bool epoch2000=true) const;
+    QJsonObject json(bool epoch2000=true) const;
+    QString previewText(bool epoch2000=true) const;
+};
+FrameMetadata jpegMetadata(QByteArrayView jpeg);
+// A camera glitch can hand us a partial scan that still decodes into bands or
+// garbage. Such samples must never reach the preview or an AVI frame.
+bool mjpgSampleComplete(QByteArrayView jpeg);
+// This accepts one actual UVC payload header, not decoded images or a USB URB.
+// PTS/SCR remain device-clock ticks; they are never invented as UTC/frame IDs.
+QJsonObject uvcHeader(QByteArrayView packet,double clockHz=0);
+QJsonObject serialFileReport(const QString &path);
+}

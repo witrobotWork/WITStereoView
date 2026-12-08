@@ -1,0 +1,67 @@
+{
+    "concurrent_decode_record_plot": {
+        "crc_errors": 0,
+        "decoded_frame_id": 13,
+        "edge_gaps": 0,
+        "edge_records": 2400,
+        "elapsed_ms": 461.9944,
+        "imu_gaps": 0,
+        "imu_per_second": 34632.454419360925,
+        "imu_records": 16000,
+        "jpeg_submitted": 15,
+        "last_decode_ms": 20.9041,
+        "max_batch_parse_ms": 17.8782,
+        "max_plot_and_ui_poll_ms": 3.0737,
+        "plot_queue_dropped": 0,
+        "plotted_imu": 16000,
+        "ui_polls": 29
+    },
+    "deferred_utc_decoder": {
+        "crc_errors": 0,
+        "edge_gaps": 0,
+        "elapsed_ms": 127.8893,
+        "imu_gaps": 0,
+        "records": 18400,
+        "records_per_second": 143874.4289006195
+    },
+    "formatted_decoder": {
+        "crc_errors": 0,
+        "edge_gaps": 0,
+        "elapsed_ms": 160.2266,
+        "imu_gaps": 0,
+        "records": 18400,
+        "records_per_second": 114837.36158665291
+    },
+    "frame_minus_falling_edge": {
+        "ambiguous_cycles_rejected": true,
+        "invalid_and_replay_excluded": true,
+        "late_edge_recomputed": true,
+        "passed": true,
+        "pause_freezes_comparison": true,
+        "signed_integer_microseconds": true
+    },
+    "hardware_verified": false,
+    "passed": true,
+    "plot_interactions": {
+        "both_plateau_levels": true,
+        "cursor_anchor": true,
+        "double_click_follow": true,
+        "drag_pan": true,
+        "passed": true,
+        "preview_saved": true,
+        "scale_limits": true
+    },
+    "preview_startup_regression": {
+        "decode_error_recovery": true,
+        "fresh_worker_starts": 100,
+        "passed": true
+    },
+    "shared_timestamp_timeline": {
+        "integer_shared_utc_origin": true,
+        "markers_visible": true,
+        "passed": true,
+        "pause_and_epoch_reset": true,
+        "separate_host_domain": true
+    },
+    "synthetic_only": true
+}

@@ -1,0 +1,22 @@
+{
+    "device": "Integrated Camera",
+    "elapsed_ms": 0,
+    "errors": [
+        "设备名称匹配数为 0，需要唯一匹配"
+    ],
+    "frame_height": -1,
+    "frame_width": -1,
+    "frames": 0,
+    "image_conversion_ok": false,
+    "passed": false,
+    "requested_format": {
+        "height": -1,
+        "max_fps": 0,
+        "min_fps": 0,
+        "pixel_format": "",
+        "width": -1
+    },
+    "samples": [
+    ],
+    "window_saved": true
+}

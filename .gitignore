@@ -1,0 +1,9 @@
+/build/
+/dist/
+*.user
+*.user.*
+*.log
+/debug-dist/
+/WITStereoView_0.8.3_win64/
+*.exe
+*.zip

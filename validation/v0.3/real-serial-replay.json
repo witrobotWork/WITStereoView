@@ -1,0 +1,91 @@
+{
+    "bytes": 4385,
+    "crc_errors": 0,
+    "edge_count": 0,
+    "edge_sequence_gaps": 0,
+    "imu_count": 117,
+    "imu_sequence_gaps": 0,
+    "last_imu": {
+        "accel_g": [
+            -0.211669921875,
+            -0.0025634765625,
+            0.978759765625
+        ],
+        "crc_valid": true,
+        "device_tick_100us": 229284,
+        "device_time_us": 22928400,
+        "drdy_timestamp_valid": true,
+        "epoch": 0,
+        "flags": 7,
+        "gyro_dps": [
+            0,
+            -0.1984732824427481,
+            0.12213740458015267
+        ],
+        "host_mono_ns": 0,
+        "kind": "imu",
+        "odr_hz": 1600,
+        "protocol_version": 3,
+        "raw_hex": "aa56368fa47f03003af9ebff521f0000f3ff08006828743687610600480707004006d21c",
+        "seq": 36662,
+        "sequence_gap": 0,
+        "simulated": true,
+        "temperature_c": 39.5625,
+        "utc": "2026-12-01 00:00:22.325352Z",
+        "utc_unix_us": 1796083222325352,
+        "utc_unix_us_raw": "1796083222325352",
+        "utc_valid": true
+    },
+    "last_status": {
+        "capture_tick_hz": 8000000,
+        "channels": [
+            {
+                "cycles": 0,
+                "edges": 0,
+                "high_ticks": 0,
+                "invalid": 0,
+                "level": 0,
+                "name": "PA15 / STROBE2",
+                "overruns": 0,
+                "period_ticks": 0,
+                "status": 0,
+                "valid": false
+            },
+            {
+                "cycles": 0,
+                "edges": 0,
+                "high_ticks": 0,
+                "invalid": 0,
+                "level": 0,
+                "name": "PB3 / STROBE1",
+                "overruns": 0,
+                "period_ticks": 0,
+                "status": 0,
+                "valid": false
+            }
+        ],
+        "core_hz": 72000000,
+        "crc_valid": true,
+        "epoch": 0,
+        "host_mono_ns": 0,
+        "imu_overruns": 75,
+        "imu_samples": 36622,
+        "imu_tx_busy": 0,
+        "kind": "status",
+        "pps_count": 23,
+        "raw_hex": "a55a03707759000000127a0000a24a041700000017000000000000000e8f00004b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ebd6",
+        "report_drops": 0,
+        "rmc_dma_count": 23,
+        "uart0_rx_bytes_or_v1_clock_error": 0,
+        "uptime_ms": 22903,
+        "utc_fault": 0,
+        "version": 3
+    },
+    "mode": "file_replay_not_live",
+    "passed": true,
+    "pending_bytes": 27,
+    "recent_edges": [
+    ],
+    "skipped_bytes": 34,
+    "status_count": 1
+}

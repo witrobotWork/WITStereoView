@@ -1,0 +1,75 @@
+{
+    "concurrent_decode_record_plot": {
+        "crc_errors": 0,
+        "decoded_frame_id": 16,
+        "edge_gaps": 0,
+        "edge_records": 2400,
+        "elapsed_ms": 484.1621,
+        "imu_gaps": 0,
+        "imu_per_second": 33046.78329840357,
+        "imu_records": 16000,
+        "jpeg_submitted": 19,
+        "last_decode_ms": 21.9455,
+        "max_batch_parse_ms": 17.4932,
+        "max_plot_and_ui_poll_ms": 2.456,
+        "plot_queue_dropped": 0,
+        "plotted_imu": 16000,
+        "ui_polls": 31
+    },
+    "deferred_utc_decoder": {
+        "crc_errors": 0,
+        "edge_gaps": 0,
+        "elapsed_ms": 138.4755,
+        "imu_gaps": 0,
+        "records": 18400,
+        "records_per_second": 132875.49061025234
+    },
+    "formatted_decoder": {
+        "crc_errors": 0,
+        "edge_gaps": 0,
+        "elapsed_ms": 217.7134,
+        "imu_gaps": 0,
+        "records": 18400,
+        "records_per_second": 84514.77952206891
+    },
+    "frame_minus_falling_edge": {
+        "ambiguous_cycles_rejected": true,
+        "invalid_and_replay_excluded": true,
+        "late_edge_recomputed": true,
+        "passed": true,
+        "pause_freezes_comparison": true,
+        "signed_integer_microseconds": true
+    },
+    "hardware_verified": false,
+    "passed": true,
+    "plot_interactions": {
+        "both_plateau_levels": true,
+        "cursor_anchor": true,
+        "double_click_follow": true,
+        "drag_pan": true,
+        "passed": true,
+        "preview_saved": true,
+        "scale_limits": true
+    },
+    "shared_timestamp_timeline": {
+        "integer_shared_utc_origin": true,
+        "markers_visible": true,
+        "passed": true,
+        "pause_and_epoch_reset": true,
+        "separate_host_domain": true
+    },
+    "synthetic_only": true,
+    "synthetic_soak": {
+        "crc_errors": 0,
+        "edge_gaps": 0,
+        "edges": 240,
+        "elapsed_ms": 1016,
+        "frame_markers": 40,
+        "frames_submitted": 40,
+        "hardware_driver_tested": false,
+        "imu_gaps": 0,
+        "imus": 1600,
+        "plot_points": 1600,
+        "seconds": 1
+    }
+}
