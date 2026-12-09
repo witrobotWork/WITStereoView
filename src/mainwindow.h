@@ -35,6 +35,7 @@ private:
     void refreshDevices();
     void refreshFormats();
     void start();
+    void startCamera(bool recovering);
     void startTogether();
     void stop();
     void rebuildControls();
@@ -80,11 +81,15 @@ private:
     QTimer m_renderTimer,m_statsTimer;
     QTimer m_recordClockTimer;
     QTimer m_startupWatchdog;
+    QTimer m_cameraRetryDelay;
     QElapsedTimer m_startupClock;
     QString m_startupStage;
     qint64 m_lastWaitingLog=0;
+    qint64 m_openedAtMs=0,m_previewProgressMs=0;
+    bool m_cameraRetryUsed=false,m_retryAfterStop=false;
     QElapsedTimer m_statsClock;
     quint64 m_lastCount=0,m_lastRendered=0,m_displayCount=0,m_lastDisplayCount=0;
+    quint64 m_reportedDecodeErrors=0;
     double m_lastFps=0;
     bool m_connected=false,m_stereoActive=false,m_viewInitialized=false;
     bool m_previewWarning=false;

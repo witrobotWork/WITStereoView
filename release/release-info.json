@@ -1,0 +1,12 @@
+{
+  "version": "0.11.14",
+  "application_version": "0.11.14+VideoFirst",
+  "prepared_date": "2026-12-09",
+  "platform": "Windows x64",
+  "selected_original_exe": "WITStereoView_0.11.14.exe",
+  "selected_exe_sha256": "41a307b2158a7db7c3ed2880589f90d6347594a1a1c7e2c1d8b2190f001cc9c2",
+  "application_source_modified": false,
+  "firmware_included": false,
+  "project_license": "not specified by owner",
+  "binary_distribution": "Original selected EXE and existing DLL/plugin/license files; no legacy launchers or EXEs."
+}

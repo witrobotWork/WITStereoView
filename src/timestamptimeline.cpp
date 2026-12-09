@@ -3,6 +3,7 @@
 #include <limits>
 #include <QJsonArray>
 #include <QPainter>
+#include <QPolygonF>
 #include <QMouseEvent>
 #include <algorithm>
 
@@ -14,6 +15,7 @@ TimestampTimeline::TimestampTimeline(QWidget *parent)
 void TimestampTimeline::clear() {
     TelemetryPlot::clear(); m_events.clear(); m_frozenEvents.clear(); m_haveOrigin=false; m_haveEpoch=false;
     m_midpoints.clear(); m_frozenMidpoints.clear();
+    m_selectedPair={};m_frozenSelectedPair={};
     m_latestReceiveNs=0; m_lastEdgeUs=m_lastFrameUs=0; m_invalidEdges=m_invalidFrames=0;
     m_unknownUtcLevel.fill(false);
 }
@@ -52,7 +54,9 @@ void TimestampTimeline::draw(const Event &event) {
     const double seconds=(stamp-m_originUs)/1e6;
     if(event.channel>=0) {
         const double nan=std::numeric_limits<double>::quiet_NaN(); std::array<double,3> values{nan,nan,nan};
-        values[event.channel]=event.rising?1:0;
+        // Host timestamps belong to a received batch, not to the electrical
+        // edge. Keep only an axis point here; draw discrete arrivals below.
+        if(!m_host)values[event.channel]=event.rising?1:0;
         append(seconds,values,event.gap||(!m_host&&m_unknownUtcLevel[event.channel])); m_unknownUtcLevel[event.channel]=false;
     } else {
         const QString details=QStringLiteral("帧号：%1\n设备 UTC：%2\n主机接收单调时刻：%3 ns\n相机会话：%4\n当前轴：%5\nPPS1 取时事件尚未确认为曝光事件")
@@ -73,11 +77,14 @@ void TimestampTimeline::rebuild() {
 }
 void TimestampTimeline::setHostArrival(bool host) {
     if(host==m_host) return;
-    m_host=host; setFrameLegend(host?QStringLiteral("完整帧到达电脑（非曝光时刻）"):QStringLiteral("绿=原始帧戳 · 紫/粉 M=曝光中点"));
+    m_host=host;setArrivalEvents(host);
+    setPlotTitle(host?QStringLiteral("主机到达事件 · 批量收包，非PWM波形"):QStringLiteral("闪光灯边沿 ＋ 视频帧事件"));
+    setFrameLegend(host?QStringLiteral("↑↓=串口消息到达 · 绿=视频到达"):QStringLiteral("绿=原始帧戳 · 紫/粉 M=曝光中点"));
     setTimestampAxis(m_originUs,!m_host); rebuild();
 }
 void TimestampTimeline::setEpoch2000(bool enabled) {if(enabled!=m_epoch2000) {m_epoch2000=enabled; m_midpoints.clear(); m_frozenMidpoints.clear(); rebuild();}}
 QString TimestampTimeline::status() const {
+    if(m_host)return QStringLiteral("主机到达事件：同批串口报文共用读取时刻，不能用于测PWM脉宽或曝光对齐；验证波形请选择设备UTC。");
     QString text=m_host?QStringLiteral("主机接收轴：比较串口消息与完整帧的到达先后，不是曝光误差。"):
         QStringLiteral("设备UTC轴：两路边沿与PPS1帧标记共用时间轴，须先确认同源。无效UTC不绘制。");
     if(!m_host&&m_lastEdgeUs&&m_lastFrameUs&&std::abs(double(m_lastEdgeUs-m_lastFrameUs))>2000000)
@@ -86,11 +93,33 @@ QString TimestampTimeline::status() const {
 }
 
 void TimestampTimeline::setPaused(bool paused) {
+    if(paused&&!isPaused())m_frozenSelectedPair=m_selectedPair;
     if(paused&&!isPaused()) m_frozenEvents=m_events;
     if(paused&&!isPaused()) m_frozenMidpoints=m_midpoints;
     if(!paused) m_frozenEvents.clear();
     if(!paused) m_frozenMidpoints.clear();
     TelemetryPlot::setPaused(paused);
+}
+void TimestampTimeline::setSelectedPair(const QJsonObject &pair) {
+    m_selectedPair=pair;
+    if(!m_host&&m_focusSelection&&!isPaused()&&!pair.isEmpty()&&m_haveOrigin)
+        showTime((pair.value("pa15").toObject().value("raw_frame_unix_us").toInteger()-m_originUs)/1e6);
+    update();
+}
+void TimestampTimeline::wheelEvent(QWheelEvent *event) {m_focusSelection=false;TelemetryPlot::wheelEvent(event);}
+void TimestampTimeline::mousePressEvent(QMouseEvent *event) {
+    m_focusSelection=false;
+    const auto area=plotArea();
+    if(event->button()==Qt::LeftButton&&!m_host&&area.contains(event->position())&&
+       event->position().y()>area.bottom()-area.height()*.2&&m_pairSelectionHandler) {
+        const auto target=m_originUs+qRound64((viewStart()+(event->position().x()-area.left())/area.width()*timeWindow())*1e6);
+        const Event *best=nullptr;qint64 distance=qRound64(timeWindow()*1e6*10/area.width());
+        for(const auto &frame:isPaused()?m_frozenEvents:m_events)if(frame.channel<0&&frame.validUtc&&qAbs(frame.deviceUs-target)<distance) {
+            best=&frame;distance=qAbs(frame.deviceUs-target);
+        }
+        if(best)m_pairSelectionHandler(best->frame.captureSession,best->frame.localIndex);
+    }
+    TelemetryPlot::mousePressEvent(event);
 }
 QJsonObject TimestampTimeline::compare(const Event &frame) const {
     const auto &events=isPaused()?m_frozenEvents:m_events;
@@ -261,7 +290,47 @@ void TimestampTimeline::addExposureMidpoint(const QJsonObject &row) {
 }
 void TimestampTimeline::paintEvent(QPaintEvent *event) {
     TelemetryPlot::paintEvent(event);
-    if(m_host||!m_showMidpoints||!m_haveOrigin) return;
+    if(!m_haveOrigin)return;
+    if(m_host) {
+        QPainter p(this);const auto area=plotArea();p.setClipRect(area);
+        const auto y=[&](double level){return area.bottom()-(level+1.05)*area.height()/3.75;};
+        std::array<int,4> previous{-1000,-1000,-1000,-1000};
+        for(const auto &arrival:isPaused()?m_frozenEvents:m_events) {
+            if(arrival.channel<0||arrival.replay||arrival.hostUs<=0)continue;
+            const double t=(arrival.hostUs-m_originUs)/1e6;
+            if(t<viewStart()||t>viewStart()+timeWindow())continue;
+            const int x=qRound(area.left()+(t-viewStart())*area.width()/timeWindow());
+            const int key=arrival.channel*2+(arrival.rising?1:0);if(previous[key]==x)continue;previous[key]=x;
+            const double yy=y((arrival.channel==0?1.5:0)+(arrival.rising?1:0));
+            const QColor color(arrival.channel==0?"#1784a7":"#bb821b");p.setPen(QPen(color,1.5));p.setBrush(color);
+            const int direction=arrival.rising?-1:1;
+            p.drawLine(QPointF(x,yy-5),QPointF(x,yy+5));
+            QPolygonF arrow;arrow<<QPointF(x,yy+direction*5)<<QPointF(x-3,yy-direction)<<QPointF(x+3,yy-direction);p.drawPolygon(arrow);
+        }
+        return;
+    }
+    const auto selected=isPaused()?m_frozenSelectedPair:m_selectedPair;
+    if(!selected.isEmpty()) {
+        QPainter painter(this);const auto area=plotArea();painter.setClipRect(area);
+        const auto x=[&](qint64 ns){return area.left()+((ns-m_originUs*1000)/1e9-viewStart())*area.width()/timeWindow();};
+        const auto y=[&](double level){return area.bottom()-(level+1.05)*area.height()/3.75;};
+        const auto pa=selected.value("pa15").toObject(),pb=selected.value("pb3").toObject();
+        for(int ch=0;ch<2;++ch) {
+            const auto r=selected.value(ch==0?"pa15":"pb3").toObject();
+            QColor color(ch==0?"#1784a7":"#bb821b");color.setAlpha(38);
+            const double base=ch==0?1.5:0;
+            painter.fillRect(QRectF(QPointF(x(r.value("rise_unix_us").toInteger()*1000),y(base+1.08)),
+                QPointF(x(r.value("fall_unix_us").toInteger()*1000),y(base-.08))),color);
+            painter.setPen(QPen(ch==0?QColor("#1784a7"):QColor("#bb821b"),2));
+            const auto middle=x(r.value("midpoint_unix_ns").toString().toLongLong());
+            painter.drawLine(QPointF(middle,y(base-.1)),QPointF(middle,y(base+1.1)));
+        }
+        const auto delta=qAbs(pa.value("midpoint_unix_ns").toString().toLongLong()-pb.value("midpoint_unix_ns").toString().toLongLong())/1000.0;
+        painter.setClipping(false);painter.setPen(QColor("#218769"));
+        painter.drawText(QRectF(12,5,width()-24,24),Qt::AlignTop|Qt::AlignRight,
+            QStringLiteral("帧 #%1 与 双路曝光 · 中点差%2 µs（参考）").arg(pa.value("first_frame_seq").toInteger()).arg(delta,0,'f',3));
+    }
+    if(!m_showMidpoints)return;
     const auto &points=isPaused()?m_frozenMidpoints:m_midpoints;
     QPainter painter(this); const auto area=plotArea(); painter.setClipRect(area);
     const auto y=[&](double level){return area.bottom()-(level+1.05)*area.height()/3.75;};
@@ -272,7 +341,7 @@ void TimestampTimeline::paintEvent(QPaintEvent *event) {
         if(t<viewStart()||t>viewStart()+timeWindow()) continue;
         const int x=qRound(area.left()+(t-viewStart())*area.width()/timeWindow());
         const int ch=point.channel; if(previous[ch]==x) continue; previous[ch]=x;
-        const double base=ch==0?1.5:0; const QColor color(ch==0?"#c3a6ff":"#ff8fba");
+        const double base=ch==0?1.5:0; const QColor color(ch==0?"#8754bd":"#c35687");
         painter.setPen(QPen(color,1,Qt::DashLine)); painter.drawLine(QPointF(x,y(base-.12)),QPointF(x,y(base+1.12)));
         painter.setBrush(color); painter.drawEllipse(QPointF(x,y(base+.5)),3,3);
         if(x-label[ch]>80) {painter.drawText(QPointF(x+4,y(base+.5)-5),"M#"+QString::number(point.sequence)); label[ch]=x;}

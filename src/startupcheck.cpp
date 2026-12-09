@@ -21,6 +21,11 @@ Capture::DriverHooks startupCheckHooks() {
         const int attempt=++state->opens;
         QThread::msleep(attempt==4?50:450);
         if(attempt==2) return false;
+        if(attempt==3) {
+            // Model an old graph delivering a late callback after restart.
+            capture.receive(jpeg.constData(),jpeg.size(),-1,1);
+            for(int i=0;i<4;++i)capture.receive(jpeg.constData(),jpeg.size()-2);
+        }
         if(attempt!=4) capture.receive(jpeg.constData(),jpeg.size());
         return true;
     },[state=driver]{
@@ -74,13 +79,54 @@ void MainWindow::startResponsivenessCheck(const QString &path) {
                     check->report["failure_logged_and_retry_enabled"]=m_start->isEnabled(); click(m_start); advance(4);
                 } break;
             case 4:
-                if(m_connected&&m_firstFrame) {check->report["first_frame_and_open_are_distinct"]=true; click(m_stop); advance(5);} break;
+                if(m_connected&&m_firstFrame) {
+                    const auto health=m_capture.health();
+                    require(health.value("received").toInteger()==5&&health.value("valid_samples").toInteger()==1&&
+                        health.value("invalid_samples").toInteger()==4,"raw receive counters must include rejected JPEGs exactly once");
+                    const auto evidence=m_capture.receiveDiagnostics().value("rejected_samples").toArray();
+                    require(evidence.size()==3,"rejected raw sample retention must be bounded to three");
+                    const auto sample=evidence[0].toObject();const auto raw=QByteArray::fromHex(sample.value("raw_hex").toString().toLatin1());
+                    require(sample.value("raw_complete").toBool()&&raw.size()==sample.value("sample_bytes").toInteger()&&
+                        sample.value("sample_validation_error")=="missing_terminal_eoi"&&Protocol::mjpgSampleIssue(raw)=="missing_terminal_eoi",
+                        "exported rejected sample preserves raw bytes and explicit reason");
+                    check->report["rejected_raw_evidence_bounded_and_replayable"]=true;
+                    check->report["rejected_sample_still_counted_and_audited"]=true;
+                    check->report["late_callback_from_previous_graph_rejected"]=true;
+                    Protocol::FrameMetadata rawMetadata;int rawBytes=0;
+                    const auto latestRaw=m_capture.latestOriginal(&rawMetadata,&rawBytes);
+                    require(!latestRaw.isEmpty()&&latestRaw.size()==rawBytes&&rawMetadata.sampleValid&&
+                        rawMetadata.captureSession==m_capture.sessionId()&&Protocol::mjpgSampleComplete(latestRaw),
+                        "latest raw snapshot must retain the current session input and its metadata");
+                    const auto originalSession=m_capture.sessionId();
+                    m_capture.beginSerialFrameCounts();
+                    require(m_capture.health(true).value("received").toInteger()==0&&m_capture.count()==5,
+                        "opening the serial link zeros the PC count without restarting the camera");
+                    m_capture.receive(latestRaw.constData(),latestRaw.size());
+                    m_capture.receive(latestRaw.constData(),latestRaw.size()-2);
+                    const auto connectionHealth=m_capture.health(true);
+                    require(connectionHealth.value("received").toInteger()==2&&connectionHealth.value("valid_samples").toInteger()==1&&
+                        connectionHealth.value("invalid_samples").toInteger()==1,"only new video samples belong to the serial connection");
+                    m_capture.beginSerialFrameCounts();
+                    require(m_capture.health(true).value("received").toInteger()==0&&m_capture.count()==7&&m_capture.sessionId()==originalSession,
+                        "reopening the serial link clears the scoped counts again, with the same camera and frame indices");
+                    check->report["serial_reconnect_zeros_video_counts_with_camera_running"]=true;
+                    check->report["current_session_raw_snapshot_available"]=true;
+                    check->report["first_frame_and_open_are_distinct"]=true; click(m_stop); advance(5);
+                } break;
             case 5:
                 if(idle) {click(m_start); advance(6);} break;
             case 6:
-                if(m_connected&&(check->phase.elapsed()>4500||m_log->toPlainText().contains(QStringLiteral("尚未收到首帧")))) {
-                    require(!m_firstFrame&&m_log->toPlainText().contains(QStringLiteral("尚未收到首帧")),"slow/no first frame must be recorded while UI keeps running");
-                    check->report["no_first_frame_wait_logged"]=true; click(m_stop); advance(7);
+                if(m_connected&&driver->opens==4&&m_log->toPlainText().contains(QStringLiteral("尚未收到首帧"))) {
+                    require(m_capture.receiveDiagnostics().value("rejected_samples").toArray().isEmpty(),"new session must not export preceding session rejected samples");
+                    require(!m_firstFrame,"a running graph without samples must not claim a first frame");
+                    check->report["no_first_frame_wait_logged"]=true;
+                }
+                if(m_connected&&m_firstFrame&&m_displayCount>0&&driver->opens==5) {
+                    require(m_cameraRetryUsed&&check->report.value("no_first_frame_wait_logged").toBool()&&
+                        m_log->toPlainText().contains(QStringLiteral("自动重开一次")),"missing first frame retries one closed graph and recovers visible preview");
+                    require(m_capture.count()==1,"old graph samples do not leak into the automatically reopened stream");
+                    check->report["first_frame_timeout_reopens_and_recovers_preview"]=true;
+                    click(m_stop);advance(7);
                 } break;
             case 7:
                 if(idle) {click(m_start); advance(8);} break;

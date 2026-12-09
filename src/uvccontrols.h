@@ -3,6 +3,9 @@
 #include <QByteArray>
 #include <QVector>
 #include <memory>
+#ifdef Q_OS_WIN
+struct IBaseFilter;
+#endif
 
 struct UvcProperty {
     QString name,unit;
@@ -16,6 +19,9 @@ public:
     UvcControls();
     ~UvcControls();
     bool open(const QByteArray &qtId,const QString &name,QString *error);
+#ifdef Q_OS_WIN
+    bool attachCaptureFilter(IBaseFilter *filter,QString *error);
+#endif
     void close();
     QVector<UvcProperty> properties() const;
     bool set(UvcProperty &property,long value,bool automatic,QString *error);

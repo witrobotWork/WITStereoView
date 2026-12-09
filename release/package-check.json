@@ -1,0 +1,16 @@
+{
+  "application_inputs_byte_identical_to_original": true,
+  "application_input_files": 69,
+  "markdown_links_valid": true,
+  "markdown_files_checked_source_and_runtime": 30,
+  "legacy_git_excluded": true,
+  "source_executables": 0,
+  "source_dependency_dlls": 0,
+  "source_archives": 0,
+  "runtime_original_exe_sha256": "41a307b2158a7db7c3ed2880589f90d6347594a1a1c7e2c1d8b2190f001cc9c2",
+  "runtime_legacy_executables": 0,
+  "runtime_logs_excluded": true,
+  "ctest_passed": 15,
+  "ctest_total": 15,
+  "build_deploy_package_script_completed": true
+}

@@ -19,6 +19,8 @@ public:
     QVideoFrame latest(quint64 *serial=nullptr,Protocol::FrameMetadata *metadata=nullptr) const;
     double decodeMs() const;
     QString error() const;
+    QJsonObject health() const;
+    QJsonArray rejectedSamples() const;
 private:
     void run();
     struct Input {
@@ -33,6 +35,9 @@ private:
     Protocol::FrameMetadata m_metadata;
     bool m_stop=false,m_enabled=true,m_dirty=false;
     quint64 m_generation=0;
+    quint64 m_decoded=0,m_decodeErrors=0,m_replaced=0;
     double m_decodeMs=0;
     QString m_error;
+    struct RejectedSample {QByteArray bytes;Protocol::FrameMetadata metadata;QString error;qsizetype actualBytes=0;};
+    QVector<RejectedSample> m_rejectedSamples;
 };

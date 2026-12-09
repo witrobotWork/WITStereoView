@@ -1,0 +1,23 @@
+{
+  "selected_original_exe": "WITStereoView_0.11.14.exe",
+  "development_qt_removed_from_PATH": true,
+  "hardware_stream_opened": false,
+  "results": [
+    {
+      "check": "version",
+      "exit_code": 0
+    },
+    {
+      "check": "serial-fixture",
+      "exit_code": 0
+    },
+    {
+      "check": "display",
+      "exit_code": 0
+    },
+    {
+      "check": "startup",
+      "exit_code": 0
+    }
+  ]
+}

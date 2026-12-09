@@ -16,6 +16,7 @@
 #include "protocols.h"
 #include "previewdecoder.h"
 #include "videorecorder.h"
+#include "streamaudit.h"
 
 class VideoFormat {
 public:
@@ -66,10 +67,18 @@ public:
     QVector<Protocol::FrameMetadata> takeMetadata();
     quint64 metadataDrops() const {return m_metadataDrops.load();}
     quint64 count() const { return m_count.load(); }
+    quint64 sessionId() const {return m_captureSession.load();}
+    qint64 startedNs() const {return m_startedNs.load();}
     quint64 invalidFrames() const { return m_invalidFrames.load(); }
+    QJsonObject health(bool serialConnection=false) const;
+    qint64 beginSerialFrameCounts();
+    QJsonObject receiveDiagnostics(qint64 firstNs=0,qint64 lastNs=0) const;
     qint64 elapsed() const {const auto start=m_startedNs.load(); return start?(Protocol::monotonicNs()-start)/1000000:0;}
-    void receive(const char *data,int bytes,qint64 mediaTime100ns=-1);
+    void receive(const char *data,int bytes,qint64 mediaTime100ns=-1,quint64 sourceGeneration=0);
+    QByteArray latestOriginal(Protocol::FrameMetadata *metadata=nullptr,int *actualBytes=nullptr) const;
     VideoRecorder &recorder() {return m_recorder;}
+    qint64 startTextRecording(VideoRecorder::Options options,quint64 session,QString *error);
+    qint64 stopTextRecording();
     qint64 lastReceiveNs() const {return m_lastReceivedNs.load();}
 signals:
     void error(const QString &message);
@@ -82,7 +91,7 @@ signals:
     void controlsReady(const QVector<UvcProperty> &properties);
 private:
     bool openNative(const VideoDevice &device,const VideoFormat &format,quint64 generation,QString &error);
-    void closeNative();
+    bool closeNative();
     void post(quint64 generation,std::function<void()> callback);
     void stage(quint64 generation,const QString &message);
     struct Impl;
@@ -93,7 +102,18 @@ private:
     std::atomic<quint64> m_generation{0},m_streamGeneration{0};
     std::atomic<bool> m_busy{false};
     mutable QMutex m_mutex;
+    QMutex m_receiveMutex;
     QVector<Protocol::FrameMetadata> m_metadataQueue;
+    SequenceAudit m_sequenceAudit;
+    SequenceAudit m_serialSequenceAudit;
+    quint64 m_validSamples=0;
+    quint64 m_serialValidSamples=0;
+    struct RejectedSample {QByteArray bytes;Protocol::FrameMetadata metadata;int actualBytes=0;};
+    QVector<RejectedSample> m_rejectedSamples;
+    QByteArray m_latestOriginal;
+    Protocol::FrameMetadata m_latestOriginalMetadata;
+    int m_latestOriginalBytes=0;
+    QJsonObject m_lastStopResult;
     std::atomic<quint64> m_metadataDrops{0};
     std::atomic<quint64> m_captureSession{0};
     PreviewDecoder m_decoder;

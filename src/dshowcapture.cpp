@@ -6,6 +6,7 @@
 #include <dvdmedia.h>
 #include <cstring>
 #include <cmath>
+#include <mutex>
 
 #include "samplegrabberinterop.h"
 
@@ -84,7 +85,7 @@ QString pixelName(const AM_MEDIA_TYPE &mt) {
 }
 class Callback final : public GrabberCallback {
 public:
-    explicit Callback(Capture *target):owner(target) {}
+    Callback(Capture *target,quint64 sourceGeneration):owner(target),generation(sourceGeneration) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void **out) override {
         if(!out) return E_POINTER;
         *out=nullptr;
@@ -93,17 +94,26 @@ public:
     }
     ULONG STDMETHODCALLTYPE AddRef() override {return ++refs;}
     ULONG STDMETHODCALLTYPE Release() override {const auto n=--refs; if(!n) delete this; return n;}
-    void deactivate() {active=false;}
+    void deactivate() {
+        std::lock_guard lock(ownerMutex);
+        owner=nullptr;
+    }
     HRESULT STDMETHODCALLTYPE SampleCB(double,IMediaSample *sample) override {
-        AddRef(); if(!active.load(std::memory_order_acquire)) {Release(); return S_OK;}
-        BYTE *buffer=nullptr;
-        REFERENCE_TIME start=0,end=0; const HRESULT timed=sample->GetTime(&start,&end);
-        if(SUCCEEDED(sample->GetPointer(&buffer))) owner->receive(reinterpret_cast<const char*>(buffer),sample->GetActualDataLength(),SUCCEEDED(timed)?start:-1);
+        AddRef();
+        if(sample) {
+            BYTE *buffer=nullptr;
+            REFERENCE_TIME start=0,end=0;const HRESULT timed=sample->GetTime(&start,&end);
+            if(SUCCEEDED(sample->GetPointer(&buffer))) {
+                const auto size=sample->GetActualDataLength();
+                std::lock_guard lock(ownerMutex);
+                if(owner)owner->receive(reinterpret_cast<const char*>(buffer),size,SUCCEEDED(timed)?start:-1,generation);
+            }
+        }
         Release(); return S_OK;
     }
     HRESULT STDMETHODCALLTYPE BufferCB(double,BYTE*,long) override {return S_OK;}
 private:
-    std::atomic<ULONG> refs{1}; std::atomic<bool> active{true}; Capture *owner;
+    std::atomic<ULONG> refs{1}; std::mutex ownerMutex; Capture *owner;const quint64 generation;
 };
 }
 struct Capture::Impl {
@@ -143,7 +153,10 @@ void Capture::stage(quint64 generation,const QString &message) {
 void Capture::open(const VideoDevice &device,const VideoFormat &format) {
     const quint64 generation=++m_generation; m_accept=false; m_busy=true;
     QMetaObject::invokeMethod(m_nativeWorker,[this,device,format,generation]{
-        closeNative(); if(generation!=m_generation.load()) return;
+        if(!closeNative()) {
+            d.reset();post(generation,[this]{m_busy=false;emit error(QStringLiteral("上一视频流未能确认停止，请退出程序后重新连接"));});return;
+        }
+        if(generation!=m_generation.load()) return;
         if(!d) d=std::make_unique<Impl>();
         stage(generation,QStringLiteral("正在绑定相机设备（冷启动可能需要等待）"));
         QString failure; bool ok=false;
@@ -158,7 +171,7 @@ void Capture::open(const VideoDevice &device,const VideoFormat &format) {
         if(!m_hooks.open) {
             stage(generation,QStringLiteral("视频图已启动，正在后台回读相机参数"));
             QString error;
-            if(!d->controls.open(device.id(),device.description(),&error))
+            if(!d->controls.attachCaptureFilter(d->source,&error))
                 post(generation,[this,error]{emit configured(QStringLiteral("参数接口：")+error);});
             if(generation!=m_generation.load()) return;
             const auto properties=d->controls.properties();
@@ -170,7 +183,10 @@ void Capture::close() {
     m_recorder.stop();
     const quint64 generation=++m_generation; m_accept=false; m_busy=true;
     QMetaObject::invokeMethod(m_nativeWorker,[this,generation]{
-        closeNative(); d.reset(); post(generation,[this]{m_busy=false; emit stopped();});
+        const bool closed=closeNative();d.reset();
+        post(generation,[this,closed]{m_busy=false;
+            if(closed)emit stopped();
+            else emit error(QStringLiteral("视频驱动未确认停止，请退出程序后重新连接"));});
     },Qt::QueuedConnection);
 }
 void Capture::refreshProperties() {
@@ -361,7 +377,10 @@ bool Capture::openNative(const VideoDevice &device,const VideoFormat &format,qui
     d->pixel=pixelName(actual); d->stride=((d->width*b->biBitCount+31)/32)*4;
     freeMedia(actual);
     if(d->pixel!="MJPG"&&d->pixel!="RGB32"&&d->pixel!="RGB24") {fail(QStringLiteral("不支持的接收格式：")+d->pixel,E_FAIL); return false;}
-    if(!d->grabber) {fail(QStringLiteral("视频接收接口未就绪"),E_FAIL); return false;} d->callback=new Callback(this); d->grabber->SetCallback(d->callback,0);
+    if(!d->grabber) {fail(QStringLiteral("视频接收接口未就绪"),E_FAIL); return false;}
+    d->callback=new Callback(this,generation);
+    hr=d->grabber->SetCallback(d->callback,0);
+    if(FAILED(hr)) {fail(QStringLiteral("注册视频帧回调失败"),hr);return false;}
     if(!d->graph) {fail(QStringLiteral("视频图不可用"),E_FAIL); return false;}
     hr=d->graph->QueryInterface(IID_IMediaControl,reinterpret_cast<void**>(&d->control));
     if(FAILED(hr)) {fail(QStringLiteral("启动控制接口失败"),hr); return false;}
@@ -374,43 +393,134 @@ bool Capture::openNative(const VideoDevice &device,const VideoFormat &format,qui
     if(FAILED(hr)) {fail(QStringLiteral("启动相机失败"),hr); return false;}
     return true;
 }
-void Capture::closeNative() {
+bool Capture::closeNative() {
     m_accept=false;
-    if(!d) return;
+    if(!d) return true;
     if(m_hooks.open) {if(m_hooks.close) m_hooks.close();}
-    d->controls.close();
-    if(d->grabber) d->grabber->SetCallback(nullptr,0);
     if(d->callback) d->callback->deactivate();
-    if(d->control) d->control->Stop();
+    if(d->callback&&d->grabber) d->grabber->SetCallback(nullptr,0);
+    bool stopped=true;QJsonObject stopResult;
+    if(d->control) {
+        const HRESULT stop=d->control->Stop();OAFilterState state=State_Running;
+        const HRESULT queried=d->control->GetState(2000,&state);
+        stopped=SUCCEEDED(stop)&&queried==S_OK&&state==State_Stopped;
+        stopResult={{"stop_hresult",hexError(stop)},{"state_hresult",hexError(queried)},
+            {"state",qint64(state)},{"confirmed_stopped",stopped}};
+    }
+    d->controls.close();
     release(d->control); release(d->grabber); release(d->builder);
     release(d->nullRenderer); release(d->grabFilter); release(d->source); release(d->graph); release(d->callback);
-    m_decoder.clear();
-    QMutexLocker lock(&m_mutex); m_count=0; m_startedNs=0;
+    QMutexLocker lock(&m_mutex);
+    // Serialize clearing with the final receive/decoder publication. A late
+    // callback must not repopulate the decoder after the old graph is gone.
+    m_decoder.clear();m_metadataQueue.clear();m_latestOriginal.clear();m_latestOriginalMetadata={};m_latestOriginalBytes=0;
+    m_count=0;m_startedNs=0;m_lastReceivedNs=0;m_validSamples=0;m_sequenceAudit={};m_rejectedSamples.clear();
+    m_serialSequenceAudit={};m_serialValidSamples=0;
+    if(!stopResult.isEmpty())m_lastStopResult=stopResult;
+    return stopped;
 }
 bool Capture::running() const {return m_accept.load();}
-void Capture::receive(const char *data,int bytes,qint64 mediaTime100ns) {
-    if(!m_accept.load()||!data||bytes<=0) return;
+qint64 Capture::startTextRecording(VideoRecorder::Options options,quint64 session,QString *error) {
+    QMutexLocker lock(&m_mutex);
+    if(!m_accept.load()||session!=m_captureSession.load())return 0;
+    options.startNs=Protocol::monotonicNs();
+    return m_recorder.start(options,error)?options.startNs:0;
+}
+qint64 Capture::stopTextRecording() {
+    // Let an in-flight callback publish its pre-stop frame before closing the
+    // recorder. The next callback takes its timestamp after the cutoff.
+    QMutexLocker lock(&m_receiveMutex);
+    const auto boundary=Protocol::monotonicNs();
+    m_recorder.stop(boundary);
+    return boundary;
+}
+qint64 Capture::beginSerialFrameCounts() {
+    // Finish any callback already in flight before starting the new counters.
+    QMutexLocker receiveLock(&m_receiveMutex);
+    QMutexLocker lock(&m_mutex);
+    m_serialSequenceAudit={};m_serialValidSamples=0;
+    return Protocol::monotonicNs();
+}
+void Capture::receive(const char *data,int bytes,qint64 mediaTime100ns,quint64 sourceGeneration) {
+    QMutexLocker receiveLock(&m_receiveMutex);
+    const auto generation=m_streamGeneration.load();const auto session=m_captureSession.load();
+    if(!m_accept.load()||generation!=m_generation.load()||!data||bytes<=0||(sourceGeneration&&sourceGeneration!=generation))return;
     const qint64 received=Protocol::monotonicNs();
-    m_lastReceivedNs=received;
-    // Never decode or store a sample that is not a structurally complete JPEG.
-    if(!Protocol::mjpgSampleComplete(QByteArrayView(data,bytes))) {
-        const auto rejected=++m_invalidFrames;
-        if(rejected<=5||rejected%200==0)
-            post(m_streamGeneration.load(),[this,rejected,bytes]{emit sampleRejected(rejected,quint64(bytes));});
-        return;
-    }
     auto metadata=Protocol::jpegMetadata(QByteArrayView(data,bytes));
+    metadata.sampleValidationError=Protocol::mjpgSampleIssue(QByteArrayView(data,bytes));
+    metadata.sampleValid=metadata.sampleValidationError.isEmpty();
     metadata.receivedNs=received; metadata.mediaTime100ns=mediaTime100ns;
     QByteArray sample(data,bytes);
     {
-        QMutexLocker lock(&m_mutex); if(!m_accept.load()) return;
+        QMutexLocker lock(&m_mutex);
+        if(!m_accept.load()||generation!=m_generation.load()||generation!=m_streamGeneration.load()||session!=m_captureSession.load())return;
+        m_lastReceivedNs=received;
         metadata.localIndex=++m_count; metadata.captureSession=m_captureSession.load();
+        // Reset source counters once per capture session, before its first sample.
+        if(metadata.localIndex==1) {m_sequenceAudit={}; m_validSamples=0;m_rejectedSamples.clear();}
+        m_sequenceAudit.observe(metadata.sequenceValid,metadata.sequence,metadata.captureSession);
+        m_serialSequenceAudit.observe(metadata.sequenceValid,metadata.sequence,metadata.captureSession);
+        if(metadata.sampleValid) {++m_validSamples;++m_serialValidSamples;}
+        else if(m_rejectedSamples.size()<3) {
+            constexpr int maximumEvidenceBytes=2*1024*1024;
+            m_rejectedSamples.append({QByteArray(data,qMin(bytes,maximumEvidenceBytes)),metadata,bytes});
+        }
         if(m_metadataQueue.size()>=4096) {m_metadataQueue.remove(0); ++m_metadataDrops;}
         m_metadataQueue.append(metadata);
+        // Retain the actual current input, including a suspect image that is
+        // syntactically valid. Snapshot evidence is separate from the preview.
+        constexpr int maximumOriginalBytes=16*1024*1024;
+        m_latestOriginal=sample.first(qMin(bytes,maximumOriginalBytes));
+        m_latestOriginalMetadata=metadata;m_latestOriginalBytes=bytes;
     }
-    if(metadata.localIndex==1) post(m_streamGeneration.load(),[this]{emit firstFrame();});
+    // Retain metadata and count every received sample, including rejected JPEGs.
+    if(!metadata.sampleValid) {
+        const auto rejected=++m_invalidFrames;
+        if(rejected<=5||rejected%200==0)
+            post(generation,[this,rejected,bytes]{emit sampleRejected(rejected,quint64(bytes));});
+        return;
+    }
+    QMutexLocker lock(&m_mutex);
+    if(!m_accept.load()||generation!=m_generation.load()||generation!=m_streamGeneration.load()||session!=m_captureSession.load())return;
+    if(m_validSamples==1) post(generation,[this]{emit firstFrame();});
     m_recorder.submit(sample,metadata);
     m_decoder.submit(std::move(sample),metadata,d->pixel,d->width,d->height,d->stride,d->bottomUp);
+}
+QByteArray Capture::latestOriginal(Protocol::FrameMetadata *metadata,int *actualBytes) const {
+    QMutexLocker lock(&m_mutex);
+    if(metadata)*metadata=m_latestOriginalMetadata;
+    if(actualBytes)*actualBytes=m_latestOriginalBytes;
+    return m_latestOriginal;
+}
+QJsonObject Capture::health(bool serialConnection) const {
+    QMutexLocker lock(&m_mutex);
+    const auto &sequence=serialConnection?m_serialSequenceAudit:m_sequenceAudit;
+    const auto valid=serialConnection?m_serialValidSamples:m_validSamples;
+    auto result=sequence.json();
+    result["valid_samples"]=qint64(valid);
+    result["invalid_samples"]=qint64(sequence.received-valid);
+    result["capture_session"]=qint64(m_captureSession.load());
+    result["metadata_queue_dropped"]=qint64(m_metadataDrops.load());
+    result["preview"]=m_decoder.health();
+    result["last_stop_result"]=m_lastStopResult;
+    return result;
+}
+QJsonObject Capture::receiveDiagnostics(qint64 firstNs,qint64 lastNs) const {
+    QVector<RejectedSample> samples;quint64 session;
+    {QMutexLocker lock(&m_mutex);samples=m_rejectedSamples;session=m_captureSession.load();}
+    QJsonArray rows;
+    for(const auto &sample:samples) {
+        const auto host=sample.metadata.receivedNs;if(sample.metadata.captureSession!=session||host<firstNs||(lastNs&&host>lastNs))continue;
+        auto row=sample.metadata.json();row["sample_bytes"]=sample.actualBytes;row["retained_bytes"]=sample.bytes.size();
+        row["raw_complete"]=sample.bytes.size()==sample.actualBytes;row["raw_hex"]=QString::fromLatin1(sample.bytes.toHex());rows.append(row);
+    }
+    QJsonArray decodeFailures;
+    for(const auto &value:m_decoder.rejectedSamples()) {
+        const auto row=value.toObject();const auto host=row.value("host_mono_ns").toInteger();
+        if(row.value("capture_session").toInteger()==qint64(session)&&host>=firstNs&&(!lastNs||host<=lastNs))decodeFailures.append(row);
+    }
+    return {{"capture_session",qint64(session)},{"rejected_samples",rows},{"preview_decode_failures",decodeFailures},
+        {"retention_note","First 3 rejected samples per capture session, up to 2 MiB each. Filtered by requested host-time range; raw_complete=false means the evidence is truncated."}};
 }
 QVector<Protocol::FrameMetadata> Capture::takeMetadata() {
     QMutexLocker lock(&m_mutex); QVector<Protocol::FrameMetadata> result; result.swap(m_metadataQueue); return result;

@@ -1,4 +1,5 @@
 #include "previewdecoder.h"
+#include "jpegdecode.h"
 #include <chrono>
 #include <cstring>
 
@@ -14,6 +15,7 @@ PreviewDecoder::~PreviewDecoder() {
 void PreviewDecoder::submit(QByteArray bytes,const Protocol::FrameMetadata &metadata,
                             QString pixel,int width,int height,int stride,bool bottomUp) {
     {std::lock_guard lock(m_mutex);
+        if(m_dirty) ++m_replaced;
         m_pending={std::move(bytes),metadata,std::move(pixel),width,height,stride,bottomUp}; m_dirty=true;}
     m_wake.notify_one();
 }
@@ -23,6 +25,8 @@ void PreviewDecoder::setEnabled(bool enabled) {
 void PreviewDecoder::clear() {
     std::lock_guard lock(m_mutex); ++m_generation; m_dirty=false;
     m_pending={}; m_image={}; m_metadata={}; m_decodeMs=0; m_error.clear();
+    m_decoded=m_decodeErrors=m_replaced=0;
+    m_rejectedSamples.clear();
 }
 QVideoFrame PreviewDecoder::latest(quint64 *serial,Protocol::FrameMetadata *metadata) const {
     QImage image;
@@ -31,6 +35,23 @@ QVideoFrame PreviewDecoder::latest(quint64 *serial,Protocol::FrameMetadata *meta
 }
 double PreviewDecoder::decodeMs() const {std::lock_guard lock(m_mutex); return m_decodeMs;}
 QString PreviewDecoder::error() const {std::lock_guard lock(m_mutex); return m_error;}
+QJsonObject PreviewDecoder::health() const {
+    std::lock_guard lock(m_mutex);
+    return {{"decoded",qint64(m_decoded)},{"decode_errors",qint64(m_decodeErrors)},
+        {"preview_replacements",qint64(m_replaced)},{"enabled",m_enabled},{"latest_decoded_receive_index",qint64(m_metadata.localIndex)},
+        {"last_decode_error",m_error},{"retained_decode_failures",m_rejectedSamples.size()}};
+}
+QJsonArray PreviewDecoder::rejectedSamples() const {
+    QVector<RejectedSample> samples;
+    {std::lock_guard lock(m_mutex);samples=m_rejectedSamples;}
+    QJsonArray rows;
+    for(const auto &sample:samples) {
+        auto row=sample.metadata.json();row["decode_error"]=sample.error;
+        row["raw_hex"]=QString::fromLatin1(sample.bytes.toHex());row["sample_bytes"]=sample.actualBytes;
+        row["raw_complete"]=sample.actualBytes==sample.bytes.size();rows.append(row);
+    }
+    return rows;
+}
 void PreviewDecoder::run() {
     using Clock=std::chrono::steady_clock;
     auto next=Clock::now();
@@ -41,8 +62,11 @@ void PreviewDecoder::run() {
         if(Clock::now()<next) {m_wake.wait_until(lock,next,[this]{return m_stop||!m_enabled;}); continue;}
         Input input=std::move(m_pending); m_pending={}; m_dirty=false; const auto generation=m_generation;
         lock.unlock();
-        const auto start=Clock::now(); QImage image;
-        if(input.pixel=="MJPG") image=QImage::fromData(input.bytes,"JPG");
+        const auto start=Clock::now(); QImage image;QString decodeError;
+        if(input.pixel=="MJPG") {
+            auto decoded=decodeJpegStrict(input.bytes,QSize(input.width,input.height));
+            image=std::move(decoded.image);decodeError=std::move(decoded.error);
+        }
         else if(input.width>0&&input.height>0&&input.stride>0&&input.bytes.size()>=qint64(input.stride)*input.height) {
             const int rowBytes=input.width*(input.pixel=="RGB24"?3:4);
             if(rowBytes<=input.stride) {
@@ -54,9 +78,13 @@ void PreviewDecoder::run() {
         lock.lock();
         if(generation==m_generation) {
             m_decodeMs=std::chrono::duration<double,std::milli>(end-start).count();
-            if(image.isNull()) m_error=QStringLiteral("Preview decode failed: %1, %2 bytes, frame %3")
-                .arg(input.pixel).arg(input.bytes.size()).arg(input.metadata.localIndex);
-            else {m_image=std::move(image); m_metadata=input.metadata; m_error.clear();}
+            if(image.isNull()) {
+                ++m_decodeErrors;m_error=QStringLiteral("Preview decode failed: %1, %2 bytes, frame %3: %4")
+                    .arg(input.pixel).arg(input.bytes.size()).arg(input.metadata.localIndex).arg(decodeError);
+                m_rejectedSamples.append({input.bytes.first(qMin(input.bytes.size(),qsizetype(2*1024*1024))),input.metadata,m_error,input.bytes.size()});
+                if(m_rejectedSamples.size()>3)m_rejectedSamples.removeFirst();
+            }
+            else {++m_decoded; m_image=std::move(image); m_metadata=input.metadata; m_error.clear();}
         }
     }
 }
