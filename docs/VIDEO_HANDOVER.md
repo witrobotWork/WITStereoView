@@ -16,8 +16,8 @@
 
 ```powershell
 git switch video
-$qtRoot = 'D:\Qt'
-.uild.ps1 -QtRoot $qtRoot -Deploy
+$qtRoot = 'D:/Qt'
+& ./build.ps1 -QtRoot $qtRoot -Deploy
 ```
 
 启动 `dist/WITStereoView.exe`，保留同目录的 DLL 和插件。选择 `PC Camera`，先连接并等首帧，再在分辨率下拉菜单选目标格式并点“应用格式”。做视频专项复测时只让一个应用占用相机。若收到 `0x80070005`，先核对测试环境的设备访问权限，区分相机绑定失败和开流后零回调。
@@ -27,10 +27,10 @@ $qtRoot = 'D:\Qt'
 `build.ps1` 默认编译应用。测试目标按需编译后再运行 CTest。
 
 ```powershell
-$qtRoot = 'D:\Qt'
-$env:PATH = "$qtRoot.12.0\mingw_64in;$qtRoot\Tools\mingw1310_64in;$env:PATH"
-$cmake = "$qtRoot\Tools\CMake_64in\cmake.exe"
-$ctest = "$qtRoot\Tools\CMake_64in\ctest.exe"
+$qtRoot = 'D:/Qt'
+$env:PATH = "$qtRoot/6.12.0/mingw_64/bin;$qtRoot/Tools/mingw1310_64/bin;$env:PATH"
+$cmake = "$qtRoot/Tools/CMake_64/bin/cmake.exe"
+$ctest = "$qtRoot/Tools/CMake_64/bin/ctest.exe"
 $targets = @(
     'text_capture_tests', 'jpeg_integrity_tests', 'frameimusync_tests',
     'reception_pipeline_tests', 'syncverification_tests', 'streamaudit_tests',
