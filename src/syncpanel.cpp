@@ -1,4 +1,5 @@
 #include "syncpanel.h"
+#include <QTabBar>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QGroupBox>
@@ -20,6 +21,8 @@
 #include <QScrollArea>
 #include <QTemporaryDir>
 #include <QStorageInfo>
+#include <QSysInfo>
+#include <QCoreApplication>
 #include <cmath>
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -70,11 +73,15 @@ SyncPanel::SyncPanel(Capture *capture,QWidget *parent):QWidget(parent),m_capture
     auto *refresh=new QPushButton(QStringLiteral("刷新串口")); m_connect=new QPushButton(QStringLiteral("连接串口")); m_disconnect=new QPushButton(QStringLiteral("断开串口")); m_disconnect->setEnabled(false);
     m_replay=new QPushButton(QStringLiteral("回放串口文件"));
     serialRow->addWidget(m_port,1); serialRow->addWidget(m_baud); serialRow->addWidget(refresh); serialRow->addWidget(m_connect); serialRow->addWidget(m_disconnect); serialRow->addWidget(m_replay); root->addLayout(serialRow);
-    auto *recordRow=new QHBoxLayout; m_record=new QPushButton(QStringLiteral("开始录制")); m_record->setObjectName("recordSessionButton"); m_recordInfo=infoLabel(); m_recordInfo->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred); m_recordInfo->setMinimumWidth(80); m_recordInfo->setText(QStringLiteral("同步录制：原始 MJPG 视频、完整 IMU、时间戳和逐秒帧数"));
+    auto *recordRow=new QHBoxLayout; m_record=new QPushButton(QStringLiteral("开始文本采集")); m_record->setObjectName("recordSessionButton"); m_recordInfo=infoLabel(); m_recordInfo->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred); m_recordInfo->setMinimumWidth(80); m_recordInfo->setText(QStringLiteral("仅文本采集：完整 IMU、曝光边沿、帧时间戳、逐秒统计与异常文档"));
     m_epoch=new QComboBox; m_epoch->addItem(QStringLiteral("PPS1 起点：2000-01-01")); m_epoch->addItem(QStringLiteral("PPS1 起点：Unix 1970"));
     auto *readJpeg=new QPushButton(QStringLiteral("打开 JPEG 帧"));
-    recordRow->addWidget(m_record); recordRow->addWidget(m_recordInfo,1); recordRow->addWidget(m_epoch); recordRow->addWidget(readJpeg); root->addLayout(recordRow);
-    m_serialInfo=infoLabel(); root->addWidget(m_serialInfo);
+    recordRow->addWidget(m_record); recordRow->addWidget(m_recordInfo,1); recordRow->addWidget(m_epoch); recordRow->addWidget(readJpeg);recordRow->addStretch();
+    m_serialInfo=infoLabel();
+    m_healthInfo=infoLabel(); m_healthInfo->setObjectName("streamHealthSummary");
+    m_healthInfo->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    m_healthInfo->setText(QStringLiteral("链路核对：等待 IMU、相机设备帧号与两路完整曝光周期"));
+    root->addWidget(m_healthInfo);
     m_tabs=new QTabWidget; root->addWidget(m_tabs,1);
     auto *dashboard=new QWidget; auto *dash=new QVBoxLayout(dashboard);
     auto *top=new QHBoxLayout;
@@ -90,67 +97,181 @@ SyncPanel::SyncPanel(Capture *capture,QWidget *parent):QWidget(parent),m_capture
     m_edges->horizontalHeader()->setStretchLastSection(true); m_edges->setMinimumHeight(200); edgeLayout->addWidget(m_edges,1); dash->addWidget(edgeBox,1);
     auto *note=new QLabel(QStringLiteral("MCU ticks / 设备 UTC / 主机接收时间分别记录。时间差含链路影响，不代表曝光同步精度。回放文件不参与实时配对。")); note->setWordWrap(true); note->setObjectName("hint"); dash->addWidget(note);
     m_tabs->addTab(dashboard,QStringLiteral("实时数据"));
+    auto *healthScroll=new QScrollArea;healthScroll->setWidgetResizable(true);
+    m_healthDetails=infoLabel();m_healthDetails->setObjectName("streamHealthDetails");
+    m_healthDetails->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    m_healthDetails->setMargin(10);auto *healthBody=new QWidget;auto *healthLayout=new QVBoxLayout(healthBody);
+    healthLayout->addLayout(recordRow);healthLayout->addWidget(m_serialInfo);healthLayout->addWidget(m_healthDetails);healthLayout->addStretch();
+    healthScroll->setWidget(healthBody);
+    m_tabs->addTab(healthScroll,QStringLiteral("链路核对"));
     auto *plotShortcut=new QPushButton(QStringLiteral("查看实时曲线 →")); dash->insertWidget(0,plotShortcut);
-    auto *pageScroll=new QScrollArea; pageScroll->setWidgetResizable(true); pageScroll->setFrameShape(QFrame::NoFrame); m_plotPage=pageScroll;
-    auto *pageContents=new QWidget; pageScroll->setWidget(pageContents);
+    auto *pageContents=new QWidget;
+    auto *plotScroll=new QScrollArea;plotScroll->setWidgetResizable(true);plotScroll->setFrameShape(QFrame::NoFrame);
+    plotScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);plotScroll->setWidget(pageContents);m_plotPage=plotScroll;
     auto *pageRoot=new QVBoxLayout(pageContents); pageRoot->setContentsMargins(2,2,2,2); pageRoot->setSizeConstraint(QLayout::SetMinimumSize);
-    auto *plotScroll=new QScrollArea; plotScroll->setWidgetResizable(true);
-    plotScroll->setMinimumHeight(260);
-    auto *plotContents=new QWidget; plotScroll->setWidget(plotContents); auto *plotRoot=new QVBoxLayout(plotContents);
+    m_healthInfo->hide();
+    auto *verificationBox=new QGroupBox(QStringLiteral("视频帧 与 曝光周期对应验证"));
+    verificationBox->setObjectName("customerVerificationBox");
+    verificationBox->setStyleSheet("QGroupBox#customerVerificationBox {padding:6px 10px 6px;margin-top:9px;}");
+    auto *verificationLayout=new QVBoxLayout(verificationBox);verificationLayout->setSpacing(4);
+    // 常驻三帧计数：①回调解析到的样本 ②结构校验完整的帧 ③两路闪光灯边沿成对推算的帧
+    auto *counterStrip=new QWidget;counterStrip->setObjectName("frameCounterStrip");
+    counterStrip->setStyleSheet("QWidget#frameCounterStrip {background:#f4f8fc;border-radius:8px;}");
+    auto *counterRow=new QHBoxLayout(counterStrip);counterRow->setContentsMargins(10,4,10,4);counterRow->setSpacing(18);
+    const QStringList counterTips{
+        QStringLiteral("① 本段视频样本数（含坏帧）。从本段首个通过 MJPG 结构校验的帧起算。"),
+        QStringLiteral("② 本段通过 MJPG 结构校验的帧数。与①的差为本段坏帧数。"),
+        QStringLiteral("③ 首帧之后按每路序号连续、设备时间递增的上升沿和下降沿配对，取 PA15 与 PB3 完整对数的较小值。实时差值受两路接收延迟影响，逐帧结果请查看对应验证。")};
+    for(int i=0;i<3;++i) {
+        auto *card=new QVBoxLayout;card->setSpacing(0);
+        m_frameCounterValue[i]=new QLabel(QStringLiteral("—"));
+        m_frameCounterValue[i]->setObjectName(QStringLiteral("frameCounterValue%1").arg(i));
+        m_frameCounterValue[i]->setStyleSheet("font-size:26px;font-weight:600;color:#8a99a8;");
+        m_frameCounterValue[i]->setToolTip(counterTips[i]);
+        m_frameCounterCaption[i]=infoLabel();
+        m_frameCounterCaption[i]->setObjectName(QStringLiteral("frameCounterCaption%1").arg(i));
+        m_frameCounterCaption[i]->setStyleSheet("font-size:11px;color:#6e7d90;");
+        m_frameCounterCaption[i]->setToolTip(counterTips[i]);
+        QSizePolicy counterPolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);counterPolicy.setHeightForWidth(true);
+        m_frameCounterCaption[i]->setSizePolicy(counterPolicy);
+        card->addWidget(m_frameCounterValue[i]);card->addWidget(m_frameCounterCaption[i]);
+        counterRow->addLayout(card,1);
+    }
+    verificationLayout->addWidget(counterStrip);
+    m_frameImuInfo=infoLabel();m_frameImuInfo->setObjectName("frameImuGroupStatus");
+    m_frameImuInfo->setText(QStringLiteral("视频–IMU 分组：等待视频时间戳与完整 IMU 数据"));
+    m_frameImuInfo->setToolTip(QStringLiteral("保留1600Hz采样；每帧关联上一帧时间之后、当前帧时间及之前的全部IMU样本。录制时保存frame_imu.jsonl；只有时间基准已确认且样本连续、两端覆盖完整才标记完整。"));
+    verificationLayout->addWidget(m_frameImuInfo);
+    auto *verificationBar=new QHBoxLayout;
+    m_verificationState=infoLabel();m_verificationState->setObjectName("customerSyncState");
+    m_verificationClock=infoLabel();m_verificationClock->setObjectName("customerVerificationElapsed");
+    m_verificationClock->setMinimumWidth(160);m_verificationClock->setWordWrap(false);
+    m_verificationClock->setStyleSheet("font-size:12px;color:#526475;");
+    m_verifyButton=new QPushButton(QStringLiteral("开始对应验证"));m_verifyButton->setObjectName("startSyncVerification");
+    m_verifyExport=new QPushButton(QStringLiteral("导出结果"));m_verifyExport->setObjectName("exportSyncVerification");m_verifyExport->setEnabled(false);
+    auto *receiveExport=new QPushButton(QStringLiteral("导出接收诊断"));receiveExport->setObjectName("exportReceiveDiagnostics");
+    receiveExport->setToolTip(QStringLiteral("保存本次串口连接的错误计数、故障原始字节和MCU状态；无需结束验证或录制视频。"));
+    verificationBar->addWidget(m_verificationState,1);
+    verificationBar->addWidget(m_verifyButton);verificationBar->addWidget(m_verifyExport);verificationBar->addWidget(receiveExport);verificationLayout->addLayout(verificationBar);
+    verificationLayout->addWidget(m_verificationClock);
+    m_verificationMetrics=infoLabel();m_verificationMetrics->setObjectName("customerSyncMetrics");
+    m_verificationCounts=infoLabel();m_verificationCounts->setObjectName("customerSyncCounts");
+    m_verificationHistory=infoLabel();m_verificationHistory->setObjectName("verificationFaultHistory");
+    m_verificationHistory->setStyleSheet("font-size:12px;color:#8c681e;");
+    m_acquisitionCounters=infoLabel();m_acquisitionCounters->setObjectName("alwaysVisibleAcquisitionCounters");
+    m_acquisitionCounters->setStyleSheet("font-size:12px;color:#526475;");
+    QSizePolicy countersPolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);countersPolicy.setHeightForWidth(true);m_acquisitionCounters->setSizePolicy(countersPolicy);
+    for(auto *label:{m_verificationState,m_verificationMetrics,m_verificationCounts,m_verificationClock}) {
+        QSizePolicy policy(QSizePolicy::Ignored,QSizePolicy::Preferred);policy.setHeightForWidth(true);label->setSizePolicy(policy);
+    }
+    m_verificationState->setMinimumWidth(220);
+    verificationLayout->addWidget(m_verificationMetrics);verificationLayout->addWidget(m_verificationCounts);
+    verificationLayout->addWidget(m_verificationHistory);
+    verificationLayout->addWidget(m_acquisitionCounters);pageRoot->addWidget(verificationBox);
+    connect(m_verifyButton,&QPushButton::clicked,this,&SyncPanel::toggleVerification);
+    connect(m_verifyExport,&QPushButton::clicked,this,&SyncPanel::exportVerification);
+    connect(receiveExport,&QPushButton::clicked,this,&SyncPanel::exportReceiveDiagnostics);
     auto *plotBar=new QHBoxLayout; auto *window=new QComboBox;
-    for(int seconds:{1,5,10,30}) window->addItem(QStringLiteral("预设：%1 秒").arg(seconds),seconds);
+    window->addItem(QStringLiteral("窗口：100 ms"),.1);window->addItem(QStringLiteral("窗口：200 ms"),.2);
+    for(int seconds:{1,5,10,30}) window->addItem(QStringLiteral("窗口：%1 秒").arg(seconds),seconds);
     window->setCurrentIndex(1);
     auto *pause=new QPushButton(QStringLiteral("暂停绘图")); pause->setCheckable(true); pause->setObjectName("pauseTimelineDrawing");
     auto *clear=new QPushButton(QStringLiteral("清空曲线")); m_plotInfo=infoLabel();
     auto *live=new QPushButton(QStringLiteral("回到实时")); live->setObjectName("resumeLiveTimeline");
-    live->setStyleSheet("background:#157bd1; color:white; font-weight:600;");
-    m_viewState=infoLabel(); m_viewState->setObjectName("timelineFollowState");
+    live->setStyleSheet("background:#81afe0; color:white; font-weight:600;");
+    m_viewState=infoLabel(); m_viewState->setObjectName("timelineFollowState");m_viewState->setWordWrap(false);
     plotBar->addWidget(window); plotBar->addWidget(pause); plotBar->addWidget(live); plotBar->addWidget(clear);
-    plotBar->addWidget(m_viewState); plotBar->addWidget(m_plotInfo,1); pageRoot->addLayout(plotBar);
-    auto *grid=new QGridLayout;
-    m_accelPlot=new TelemetryPlot(QStringLiteral("加速度"),"g",{"X","Y","Z"});
-    m_gyroPlot=new TelemetryPlot(QStringLiteral("角速度"),QStringLiteral("°/s"),{"X","Y","Z"});
+    plotBar->addWidget(m_viewState); plotBar->addWidget(m_plotInfo,1);plotBar->addStretch();pageRoot->addLayout(plotBar);
+    m_accelPlot=new TelemetryPlot(QStringLiteral("加速度"),"g",{"X","Y","Z"},false,this);m_accelPlot->hide();
+    m_gyroPlot=new TelemetryPlot(QStringLiteral("角速度"),QStringLiteral("°/s"),{"X","Y","Z"},false,this);m_gyroPlot->hide();
     m_timeline=new TimestampTimeline; m_timeline->setObjectName("timestampTimeline"); m_edgePlot=m_timeline;
-    m_framePlot=new TelemetryPlot(QStringLiteral("视频帧时间"),"ms",{QStringLiteral("设备帧间隔"),QStringLiteral("IMU − 视频")});
+    m_framePlot=new TelemetryPlot(QStringLiteral("视频帧时间"),"ms",{QStringLiteral("设备帧间隔"),QStringLiteral("IMU − 视频")},false,this);m_framePlot->hide();
     auto *axisRow=new QHBoxLayout; m_timelineDomain=new QComboBox;
-    m_timelineDomain->addItems({QStringLiteral("横轴：设备 UTC"),QStringLiteral("横轴：主机接收时间")});
+    m_timelineDomain->addItems({QStringLiteral("横轴：设备 UTC"),QStringLiteral("横轴：主机到达事件")});
+    m_timelineDomain->setMaximumWidth(240);
     m_timelineInfo=infoLabel(); m_timelineInfo->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-    axisRow->addWidget(m_timelineDomain); axisRow->addWidget(m_timelineInfo,1); pageRoot->addLayout(axisRow);
-    connect(m_timelineDomain,&QComboBox::currentIndexChanged,this,[this](int index){m_timeline->setHostArrival(index==1); m_timelineInfo->setText(m_timeline->status());});
-    m_timelineInfo->setText(m_timeline->status());
+    axisRow->addWidget(m_timelineDomain); axisRow->addWidget(m_timelineInfo,1);axisRow->addStretch();pageRoot->addLayout(axisRow);
+    connect(m_timelineDomain,&QComboBox::currentIndexChanged,this,[this](int index){
+        m_timeline->setHostArrival(index==1);
+        m_timelineInfo->setText(QStringLiteral("主机收包事件，不代表PWM脉宽；验证波形请选设备UTC。"));
+        m_timelineInfo->setVisible(index==1);
+    });
+    m_timelineInfo->setText(m_timeline->status());m_timelineInfo->hide();m_plotInfo->hide();
     auto *showMidpoints=new QCheckBox(QStringLiteral("曝光中点")); showMidpoints->setChecked(true);
     axisRow->insertWidget(1,showMidpoints);
+    connect(m_timelineDomain,&QComboBox::currentIndexChanged,showMidpoints,[showMidpoints](int index){showMidpoints->setEnabled(index==0);});
     connect(showMidpoints,&QCheckBox::toggled,this,[this](bool shown){m_timeline->setShowExposureMidpoints(shown);});
-    auto *latestBox=new QGroupBox(QStringLiteral("最新接收设备 UTC · 与历史浏览 / 暂停独立"));
-    auto *latestLayout=new QHBoxLayout(latestBox);
-    const QStringList latestColors={"#79ed9b","#52d6fa","#ffbf69"};
-    for(int i=0;i<3;++i) {
-        auto *card=new QWidget; auto *cardLayout=new QVBoxLayout(card); cardLayout->setContentsMargins(3,0,3,0);
-        m_latestTimes[i]=infoLabel(); m_latestTimes[i]->setObjectName(QStringLiteral("latestTimestamp%1").arg(i));
-        m_latestTimes[i]->setStyleSheet(QStringLiteral("color:%1; font-family:Consolas,'Microsoft YaHei UI'; font-size:13px;").arg(latestColors[i]));
-        m_latestTimes[i]->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-        m_latestTimes[i]->setMinimumHeight(m_latestTimes[i]->fontMetrics().lineSpacing()*3+8);
-        m_latestTimes[i]->setText(QStringLiteral("等待数据")); cardLayout->addWidget(m_latestTimes[i]); latestLayout->addWidget(card,1);
+    auto *pairedView=new QPushButton(QStringLiteral("跟随已配对帧"));pairedView->setObjectName("followPairedFrame");axisRow->addWidget(pairedView);
+    connect(pairedView,&QPushButton::clicked,this,[this]{m_manualPairSelection=false;m_timelineDomain->setCurrentIndex(0);updateLatestTimestampDisplays();m_timeline->focusSelectedPair();});
+    m_timeline->setPairSelectionHandler([this](quint64 session,quint64 index){
+        const auto pair=m_liveCycleAudit.sharedFrame(session,index);
+        if(pair.isEmpty()){emit message(QStringLiteral("该帧尚未完成双路周期核对，或已超出显示历史；请选择已核对帧。"));return;}
+        m_displayedPair=pair;m_manualPairSelection=true;updateLatestTimestampDisplays();m_timeline->focusSelectedPair();
+    });
+    auto *latestBox=new QGroupBox(QStringLiteral("同一视频帧的曝光与IMU时间 · 设备 UTC · 最近已完成核对"));m_latestTimestampBox=latestBox;
+    latestBox->setObjectName("latestTimestampBox");
+    latestBox->setStyleSheet("QGroupBox#latestTimestampBox {padding:6px 10px 6px;margin-top:9px;}");
+    auto *timestampAndStats=new QHBoxLayout(latestBox);timestampAndStats->setContentsMargins(4,0,4,0);
+    m_timestampLayout=timestampAndStats;
+    auto *latestBody=new QWidget;auto *latestLayout=new QGridLayout(latestBody);latestLayout->setContentsMargins(0,0,0,0);
+    latestBody->setMinimumWidth(420);timestampAndStats->addWidget(latestBody,0,Qt::AlignTop);
+    latestLayout->setHorizontalSpacing(12);latestLayout->setVerticalSpacing(0);latestLayout->setColumnStretch(1,1);
+    const QStringList latestColors={"#25815c","#8060b4","#1883a4","#1883a4","#1883a4","#b07822","#b07822","#b07822"};
+    for(int i=0;i<8;++i) {
+        m_latestTimeNames[i]=infoLabel();m_latestTimeNames[i]->setObjectName(QStringLiteral("timestampName%1").arg(i));
+        m_latestTimeNames[i]->setFixedWidth(95);m_latestTimeNames[i]->setWordWrap(false);
+        m_latestTimes[i]=infoLabel();m_latestTimes[i]->setObjectName(QStringLiteral("latestTimestamp%1").arg(i));
+        const auto style=QStringLiteral("color:%1;font-family:Consolas,'Microsoft YaHei UI';font-size:13px;").arg(latestColors[i]);
+        m_latestTimeNames[i]->setStyleSheet(style);m_latestTimes[i]->setStyleSheet(style);
+        m_latestTimes[i]->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);m_latestTimes[i]->setWordWrap(false);
+        m_latestTimes[i]->clear();m_latestTimeNames[i]->clear();
+        latestLayout->addWidget(m_latestTimeNames[i],i,0);latestLayout->addWidget(m_latestTimes[i],i,1);
     }
+    latestLayout->setRowStretch(8,1);
+    m_pairedMetrics=infoLabel();m_pairedMetrics->setObjectName("pairedFrameEvidence");
+    m_pairedMetrics->setStyleSheet("font-size:13px;color:#526475;padding:4px;");
+    QSizePolicy pairPolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);pairPolicy.setHeightForWidth(true);m_pairedMetrics->setSizePolicy(pairPolicy);
+    timestampAndStats->addWidget(m_pairedMetrics,1,Qt::AlignTop);
+    auto *statisticsBody=new QWidget;statisticsBody->setObjectName("streamStatisticsPanel");m_acquisitionDetails=statisticsBody;
+    auto *statisticsLayout=new QVBoxLayout(statisticsBody);statisticsLayout->setContentsMargins(12,0,0,0);statisticsLayout->setSpacing(3);
+    statisticsBody->setMinimumWidth(260);
+    for(int i=0;i<int(m_statistics.size());++i) {
+        m_statistics[i]=infoLabel();m_statistics[i]->setObjectName(QStringLiteral("streamStatistic%1").arg(i));
+        m_statistics[i]->setStyleSheet("font-size:12px;color:#526475;");
+        QSizePolicy policy(QSizePolicy::Ignored,QSizePolicy::Preferred);policy.setHeightForWidth(true);
+        m_statistics[i]->setSizePolicy(policy);statisticsLayout->addWidget(m_statistics[i]);
+    }
+    statisticsLayout->addStretch();
     pageRoot->addWidget(latestBox);
     m_deltaInfo=infoLabel(); m_deltaInfo->setObjectName("frameFallDelta");
-    m_deltaInfo->setStyleSheet("color:#a7efb6; font-size:14px; padding:6px; background:#10283a;");
-    m_deltaInfo->setText(m_timeline->comparisonText().section('\n',0,0)); pageRoot->addWidget(m_deltaInfo);
+    m_deltaInfo->setStyleSheet("color:#25815c; font-size:12px; padding:4px; background:#f5faf7;");
+    m_deltaInfo->setText(m_timeline->comparisonText().section('\n',0,0));healthLayout->insertWidget(1,m_deltaInfo);
     m_cursorInfo=infoLabel(); m_cursorInfo->setObjectName("timelineInspection"); m_cursorInfo->setMinimumHeight(44);
-    m_cursorInfo->setStyleSheet("background:#102337; padding:4px; color:#c2d9ee;");
+    m_cursorInfo->setStyleSheet("background:#f8fafc; padding:6px; color:#6e7d90; border-radius:8px;");
     const QString inspectionHint=QStringLiteral("指向沿或帧查看此处详情；滚轮缩放，拖动看历史，点击“回到实时”恢复。时间戳不会再弹窗遮挡。");
     m_cursorInfo->setText(inspectionHint);
     auto *inspectionScroll=new QScrollArea; inspectionScroll->setWidgetResizable(true); inspectionScroll->setFrameShape(QFrame::NoFrame);
     inspectionScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    inspectionScroll->setFixedHeight(m_cursorInfo->fontMetrics().lineSpacing()*6+16); inspectionScroll->setWidget(m_cursorInfo);
-    pageRoot->addWidget(inspectionScroll);
+    inspectionScroll->setFixedHeight(m_cursorInfo->fontMetrics().lineSpacing()*3+14); inspectionScroll->setWidget(m_cursorInfo);
     m_timeline->setInspectionHandler([this,inspectionHint](const QString &text){
         const auto value=text.isEmpty()?inspectionHint:text;
         if(m_cursorInfo->text()!=value) m_cursorInfo->setText(value);
         m_cursorInfo->setMinimumHeight(qMax(m_cursorInfo->heightForWidth(qMax(1,m_cursorInfo->width())),
             int(value.count('\n')+1)*m_cursorInfo->fontMetrics().lineSpacing()+12));
     });
-    pageRoot->addWidget(plotScroll,1);
+    pageRoot->addWidget(m_timeline,1);
+    pageRoot->addWidget(inspectionScroll);
+    auto *detailsButton=new QPushButton(QStringLiteral("展开采集详情（帧率 / 丢包 / 录制 / 主机到达诊断）"));detailsButton->setCheckable(true);
+    detailsButton->setObjectName("toggleAcquisitionDetails");pageRoot->addWidget(detailsButton);pageRoot->addWidget(statisticsBody);statisticsBody->hide();
+    connect(detailsButton,&QPushButton::toggled,this,[this,detailsButton](bool visible){m_acquisitionDetails->setVisible(visible);
+        detailsButton->setText(visible?QStringLiteral("收起采集详情"):QStringLiteral("展开采集详情（帧率 / 丢包 / 录制 / 主机到达诊断）"));});
+    // The host-arrival domain is a diagnostic control, not a customer sync clock.
+    auto *axisLabel=new QLabel(QStringLiteral("主界面使用设备UTC核对；原始时间差不做偏移补偿。"));axisLabel->setObjectName("hint");pageRoot->insertWidget(2,axisLabel);axisLabel->hide();
+    connect(detailsButton,&QPushButton::toggled,m_timelineDomain,&QWidget::setVisible);m_timelineDomain->hide();
+    connect(detailsButton,&QPushButton::toggled,showMidpoints,&QWidget::setVisible);showMidpoints->hide();
+    axisRow->removeWidget(pairedView);plotBar->insertWidget(4,pairedView);
+    connect(detailsButton,&QPushButton::toggled,inspectionScroll,&QWidget::setVisible);inspectionScroll->hide();
+    connect(detailsButton,&QPushButton::toggled,this,[this](bool shown){if(!shown)m_timelineDomain->setCurrentIndex(0);});
     auto *eventsBox=new QGroupBox(QStringLiteral("逐事件时间戳 · 两路上升沿 / 下降沿 / 视频帧"));
     auto *eventsLayout=new QVBoxLayout(eventsBox); auto *eventsBar=new QHBoxLayout;
     m_followEvents=new QCheckBox(QStringLiteral("自动跟随最新事件")); m_followEvents->setChecked(true);
@@ -166,11 +287,13 @@ SyncPanel::SyncPanel(Capture *capture,QWidget *parent):QWidget(parent),m_capture
     for(int i=0;i<6;++i) m_eventTable->setColumnWidth(i,eventWidths[i]);
     m_eventTable->horizontalHeader()->setStretchLastSection(true); eventsLayout->addWidget(m_eventTable);
     connect(m_followEvents,&QCheckBox::toggled,this,[this](bool follow){if(follow) m_eventTable->scrollToBottom();});
-    grid->addWidget(m_edgePlot,0,0,1,2); grid->addWidget(eventsBox,1,0,1,2);
-    grid->addWidget(m_accelPlot,2,0); grid->addWidget(m_gyroPlot,2,1); grid->addWidget(m_framePlot,3,0,1,2); plotRoot->addLayout(grid,1);
-    auto *plotNote=new QLabel(QStringLiteral("滚轮缩放、左键拖动、双击恢复最新位置。合并图横轴为所选时钟的时间戳；绿色竖线/帧号为视频事件。其他图仍用相对时间。暂停只冻结图形，采集和记录继续；IMU − 视频含链路延迟，不代表曝光同步精度。"));
-    plotNote->setWordWrap(true); plotNote->setObjectName("hint"); plotRoot->addWidget(plotNote);
+    // Event history is a separate detail page; the live canvas shows only STROBE/video timing.
+    m_tabs->addTab(eventsBox,QStringLiteral("事件明细"));
     m_tabs->addTab(m_plotPage,QStringLiteral("实时曲线"));
+    m_tabs->setTabVisible(m_tabs->indexOf(dashboard),false);
+    m_tabs->tabBar()->moveTab(m_tabs->indexOf(m_plotPage),0);
+    m_tabs->setCurrentWidget(m_plotPage);
+    m_record->hide();m_recordInfo->hide();
     connect(plotShortcut,&QPushButton::clicked,this,&SyncPanel::showPlots);
     connect(window,&QComboBox::currentIndexChanged,this,[this,window]{for(auto *plot:{m_accelPlot,m_gyroPlot,m_edgePlot,m_framePlot}) plot->setWindow(window->currentData().toDouble());});
     connect(pause,&QPushButton::toggled,this,[this,pause](bool paused){
@@ -182,6 +305,7 @@ SyncPanel::SyncPanel(Capture *capture,QWidget *parent):QWidget(parent),m_capture
         pause->setChecked(false);
         for(auto *plot:{m_accelPlot,m_gyroPlot,m_edgePlot,m_framePlot}) plot->followLatest();
         m_timeline->setWindow(.2); m_followEvents->setChecked(true); m_eventTable->scrollToBottom();
+        m_manualPairSelection=false;m_timeline->showLiveArrival();
         m_cursorInfo->setText(QStringLiteral("已回到实时 · 200 ms窗口；上方固定显示最新帧和两路上下沿时间戳。"));
     });
     connect(clear,&QPushButton::clicked,this,&SyncPanel::resetPlots);
@@ -239,12 +363,20 @@ SyncPanel::SyncPanel(Capture *capture,QWidget *parent):QWidget(parent),m_capture
         m_framePlot->clear(); m_frameOriginUs=-1; m_lastFrameUs=-1; m_frameSession=0;
         resetExposure(); m_calibration.invalidate(QStringLiteral("PPS1纪元改变")); m_timeline->setEpoch2000(epoch2000()); m_eventModel->setEpoch2000(epoch2000()); updateFrameInfo(); emit displayOptionsChanged();
     });
+    for(int index=m_tabs->count()-1;index>=0;--index)
+        if(m_tabs->widget(index)!=m_plotPage)m_tabs->removeTab(index);
+    m_tabs->setCurrentWidget(m_plotPage);
     connect(&m_poll,&QTimer::timeout,this,&SyncPanel::poll); m_poll.setTimerType(Qt::PreciseTimer); m_poll.start(16); refreshPorts();
+    updateVerification(m_serial.snapshot(),Protocol::monotonicNs());
 }
 SyncPanel::~SyncPanel() {
     m_poll.stop();stopRecording(QStringLiteral("窗口关闭"));m_serial.stop();m_serial.wait();
     while(m_capture->recorder().state().active) QThread::msleep(5);
     finishRecording();
+}
+void SyncPanel::resizeEvent(QResizeEvent *event) {
+    QWidget::resizeEvent(event);
+    if(m_timestampLayout)m_timestampLayout->setDirection(width()<850?QBoxLayout::TopToBottom:QBoxLayout::LeftToRight);
 }
 bool SyncPanel::epoch2000() const {return m_epoch->currentIndex()==0;}
 void SyncPanel::refreshPorts() {
@@ -270,7 +402,9 @@ bool SyncPanel::startSerial() {
         emit message(QStringLiteral("串口设置无效，请在 IMU 页选择 COM 端口和有效波特率")); return false;
     }
     m_lastEdges=0; m_lastImus=0; m_imuRate=0; m_rateStartNs=Protocol::monotonicNs(); m_edges->setRowCount(0);
-    resetPlots(); resetExposure(); m_calibration.invalidate(QStringLiteral("串口连接变化")); return m_serial.begin(port,baud);
+    m_cycleAudit={}; m_healthLastNs=0; m_healthPrevious={};
+    resetPlots(); resetExposure(); m_calibration.invalidate(QStringLiteral("串口连接变化"));
+    return m_serial.begin(port,baud,{},[capture=m_capture]{return capture->beginSerialFrameCounts();});
 }
 void SyncPanel::importSerial() {
     if(recordingBusy()) {emit message(QStringLiteral("录制期间不能回放文件"));return;}
@@ -292,7 +426,13 @@ void SyncPanel::setPreviewMetadata(const Protocol::FrameMetadata &metadata,bool 
         (metadata.captureSession==m_preview.captureSession&&metadata.localIndex<m_preview.localIndex))) return;
     m_preview=metadata; m_filePreview=filePreview; m_hasPreview=true;
 }
-void SyncPanel::cameraDisconnected() {stopRecording(QStringLiteral("相机断开"));m_hasPreview=false; m_calibration.invalidate(QStringLiteral("相机连接变化")); updateFrameInfo();}
+void SyncPanel::cameraDisconnected() {
+    m_latestTimestampFrame.clear();updateLatestTimestampDisplays();stopRecording(QStringLiteral("相机断开"));
+    const auto serial=m_serial.snapshot();
+    m_videoFirst.context(0,serial.connected&&!serial.replay?serial.connectionId:0,serial.clockEpoch,serial.clockEpochStartedNs,
+        m_midpointConfirmed->isChecked(),epoch2000());
+    m_hasPreview=false;m_calibration.invalidate(QStringLiteral("相机连接变化"));updateFrameInfo();
+}
 QJsonObject SyncPanel::pairInfo(const Protocol::FrameMetadata &metadata) const {
     if(!metadata.frameTimeValid||metadata.receivedNs<=0) return {{"state","no_live_frame_utc"}};
     const auto imu=m_serial.imuBefore(metadata.receivedNs);
@@ -361,7 +501,7 @@ void SyncPanel::updateEdges(const SerialSnapshot &snapshot) {
     if(follow) m_edges->scrollToBottom();
     m_edges->setUpdatesEnabled(true);
 }
-void SyncPanel::showExposure() {m_tabs->setCurrentWidget(m_exposurePage);}
+void SyncPanel::showExposure() {showPlots();}
 void SyncPanel::resetExposure() {m_exposure.reset(); m_exposureRows.clear(); m_latestMidpoints={}; m_exposureTable->setRowCount(0); m_lastExposureTextNs=m_lastExposureTableNs=0;}
 void SyncPanel::collectExposureResults() {
     QByteArray bytes;
@@ -373,7 +513,7 @@ void SyncPanel::collectExposureResults() {
         if(channel>=0&&channel<2&&row.value("midpoint_available").toBool()&&row.value("frame_host_ns").toInteger()>=m_latestMidpoints[channel].value("frame_host_ns").toInteger()) m_latestMidpoints[channel]=row;
         m_timeline->addExposureMidpoint(row);
         m_exposureRows.append(row);
-        if(!m_recordDirectory.isEmpty()&&row.value("frame_host_ns").toInteger()>=m_recordStartNs) {
+        if(!m_recordDirectory.isEmpty()&&row.value("frame_host_ns").toInteger()>=m_recordStartNs&&(!m_recordEndNs||row.value("frame_host_ns").toInteger()<=m_recordEndNs)) {
             for(int i=0;i<fields.size();++i) {
                 if(i) midpointBytes+=',';
                 const auto value=row.value(fields[i]);
@@ -381,7 +521,7 @@ void SyncPanel::collectExposureResults() {
             }
             midpointBytes+='\n';
         }
-        if(!m_recordDirectory.isEmpty()&&row.value("frame_host_ns").toInteger()>=m_recordStartNs) bytes+=QJsonDocument(row).toJson(QJsonDocument::Compact)+'\n';
+        if(!m_recordDirectory.isEmpty()&&row.value("frame_host_ns").toInteger()>=m_recordStartNs&&(!m_recordEndNs||row.value("frame_host_ns").toInteger()<=m_recordEndNs)) bytes+=QJsonDocument(row).toJson(QJsonDocument::Compact)+'\n';
     }
     if(m_exposureRows.size()>120) m_exposureRows.remove(0,m_exposureRows.size()-120);
     if(!midpointBytes.isEmpty()&&m_midpointCsv.isOpen()&&m_midpointCsv.write(midpointBytes)!=midpointBytes.size()) {
@@ -461,7 +601,7 @@ void SyncPanel::updateMidpointDisplays() {
 void SyncPanel::saveMidpointCalibration() {
     const auto path=QFileDialog::getSaveFileName(this,QStringLiteral("保存曝光中点标定结果"),"WIT_midpoint_calibration.json","JSON (*.json)");
     if(path.isEmpty()) return;
-    auto model=m_calibration.summary(); model["application_version"]="0.8.4";
+    auto model=m_calibration.summary(); model["application_version"]=QCoreApplication::applicationVersion();
     model["camera_context"]=m_cameraContext?m_cameraContext():QJsonObject();
     model["saved_at_utc"]=QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
     QSaveFile output(path); const auto bytes=QJsonDocument(model).toJson();
@@ -469,7 +609,23 @@ void SyncPanel::saveMidpointCalibration() {
         QStringLiteral("曝光中点标定结果已保存：")+path:QStringLiteral("标定结果保存失败"));
 }
 QJsonObject SyncPanel::midpointDisplayCheck(const QVector<QJsonObject> &edges,const QVector<Protocol::FrameMetadata> &frames) {
+    m_timestampDisplayCheck=true;
     resetExposure(); m_midpointSamples->setValue(8); m_calibration.start(8,50,0);
+    m_cycleAudit={};
+    auto sorted=edges; std::stable_sort(sorted.begin(),sorted.end(),[](const QJsonObject &a,const QJsonObject &b){return a.value("host_mono_ns").toInteger()<b.value("host_mono_ns").toInteger();});
+    for(const auto &edge:sorted)m_cycleAudit.edge(edge);
+    m_latestTimestampFrame.clear();
+    for(const auto &frame:frames){m_cycleAudit.frame(frame,epoch2000());m_latestTimestampFrame.observe(frame);}
+    m_cycleAudit.advance(Protocol::monotonicNs(),true);const auto verificationRows=m_cycleAudit.takeRows();m_liveCycleAudit=m_cycleAudit;
+    if(!frames.isEmpty()) {
+        const auto pa=m_liveCycleAudit.latestSharedFrame().value("pa15").toObject();
+        m_verification.begin(1000000000LL,frames.first().captureSession,quint64(pa.value("serial_connection_id").toInteger()),quint32(pa.value("serial_epoch").toInteger()),{});
+        for(const auto &frame:frames)m_verification.frame(frame,epoch2000());
+        for(const auto &edge:sorted)m_verification.edge(edge);
+        for(const auto &row:verificationRows)m_verification.cycle(row);
+        const auto ending=m_cycleAudit.latestCompleteCycles()[0].toObject().value("next_rise_host_ns").toInteger()+1000;
+        m_verification.end(ending);m_verification.advance(ending+2200000000LL);
+    }
     for(const auto &edge:edges) m_timeline->addEdge(edge);
     for(const auto &frame:frames) m_timeline->addFrame(frame);
     QTemporaryDir recording; bool filesOpened=recording.isValid();
@@ -482,17 +638,25 @@ QJsonObject SyncPanel::midpointDisplayCheck(const QVector<QJsonObject> &edges,co
             filesOpened=m_midpointCsv.write(header)==header.size(); m_recordDirectory=recording.path(); m_recordStartNs=0;
         }
     }
-    auto sorted=edges; std::stable_sort(sorted.begin(),sorted.end(),[](const QJsonObject &a,const QJsonObject &b){return a.value("host_mono_ns").toInteger()<b.value("host_mono_ns").toInteger();});
     for(const auto &edge:sorted) m_exposure.edge(edge);
     for(const auto &frame:frames) m_exposure.frame(frame,epoch2000());
     m_exposure.advance(frames.isEmpty()?0:frames.back().receivedNs,true); collectExposureResults();
     if(!frames.isEmpty()) {m_preview=frames.back(); m_hasPreview=true; m_filePreview=false;}
     updateMidpointDisplays(); updateExposure();
     m_midpointCsv.close(); m_exposureLog.close(); m_recordDirectory.clear();
+    if(!frames.isEmpty())m_timestampCheckImu={{"seq",1200},{"utc_valid",true},{"utc_unix_us",frames.back().unixUs(epoch2000())+625}};
+    m_healthLastNs=0; updateHealth(m_serial.snapshot(),Protocol::monotonicNs());updateLatestTimestampDisplays(true);
+    SerialSnapshot fixtureSerial;fixtureSerial.connected=true;fixtureSerial.imu=m_timestampCheckImu;fixtureSerial.imuCount=1;
+    fixtureSerial.risingCount={13,13};fixtureSerial.fallingCount={12,12};
+    fixtureSerial.exposureFrames={12,12};
+    fixtureSerial.status={{"channels",QJsonArray{QJsonObject{{"cycles",2767}},QJsonObject{{"cycles",5738}}}}, {"diagnostics",QJsonObject{{"firmware_version","1.1.0"},{"reset_flags_raw",134217728},{"reset_causes",QJsonArray{"power reset"}},{"tx_peak_queue_bytes",256}}}};
+    updateStreamStatistics(fixtureSerial,Protocol::monotonicNs());
+    updateVerification(fixtureSerial,frames.isEmpty()?1000000000LL:frames.back().receivedNs);
     QFile csv(recording.filePath("exposure_midpoints.csv")); QByteArray csvBytes;
     if(csv.open(QIODevice::ReadOnly)) csvBytes=csv.readAll();
     const bool csvPassed=filesOpened&&csvBytes.count('\n')==frames.size()*2+1&&csvBytes.contains("exposure_midpoint_unix_ns")&&csvBytes.contains("calibrated_frame_unix_ns")&&csvBytes.contains("500Z");
-    return {{"calibration",m_calibration.summary()},{"midpoint_markers",m_timeline->midpointCount()},
+    return {{"calibration",m_calibration.summary()},{"midpoint_markers",m_timeline->midpointCount()},{"cycle_validation",m_cycleAudit.summary()},{"displayed_complete_cycles",m_cycleAudit.latestCompleteCycles()},
+        {"customer_verification",m_verification.summary(frames.isEmpty()?1000000000LL:frames.back().receivedNs)},
         {"midpoint_csv_verified",csvPassed},{"csv_data_rows",csvBytes.count('\n')-1},
         {"latest_corrected",m_calibration.corrected(m_preview,epoch2000())},{"synthetic_only",true}};
 }
@@ -506,33 +670,88 @@ void SyncPanel::resetPlots() {
 }
 void SyncPanel::poll() {
     const qint64 workStart=Protocol::monotonicNs();
-    auto serial=m_serial.snapshot(); const bool running=m_serial.isRunning();
-    const auto edgeBatch=m_serial.takeExposureEdges();
-    for(const auto &edge:edgeBatch) if(edge.value("receive_source")=="serial_live") {
-        m_calibration.observeSerialEpoch(quint32(edge.value("epoch").toInteger())); m_exposure.edge(edge);
+    const auto metadataBatch=m_capture->takeMetadata();
+    const auto serialBatch=m_serial.takeSyncBatch();
+    auto serial=serialBatch.snapshot;
+    const auto &edgeBatch=serialBatch.edges;
+    const bool running=m_serial.isRunning();
+    const bool saving=recordingBusy()&&!m_finishingRecording;
+    const auto insideSaveWindow=[this,saving](qint64 ns){return saving&&ns>=m_recordStartNs&&(!m_recordEndNs||ns<=m_recordEndNs);};
+    const auto cameraSession=m_capture->sessionId();
+    const bool serialChanged=m_liveSerialConnection!=serial.connectionId;
+    if(!m_timestampDisplayCheck&&(m_liveCameraSession!=cameraSession||serialChanged)) {
+        m_verification.interrupt(workStart,serialChanged?QStringLiteral("串口连接变化，验证段已中断"):
+            QStringLiteral("相机视频流会话变化，验证段已中断"));
+        if(serialChanged&&!serial.replay) {
+            auto completed=completedVerificationExport();
+            if(!completed.report.isEmpty())m_lastVerificationExport=std::move(completed);
+            if(m_exportWhenSettled&&!m_lastVerificationExport.report.isEmpty())QTimer::singleShot(0,this,&SyncPanel::exportVerification);
+            m_frameImu=FrameImuSync{};m_latestFrameImu={};m_lastFrameImuQueueDropped=0;
+            m_verification={};m_verificationImu={};m_verificationReceiveEvidence={};m_receiveEvidenceFrozen=false;
+            m_exportWhenSettled=false;m_lastVerificationUiNs=0;m_lastFrameCounterNs=0;m_lastOverviewNs=0;
+        }
+        m_manualPairSelection=false;m_displayedPair={};
+        m_liveCycleAudit={};m_liveCameraSession=cameraSession;m_liveSerialConnection=serial.connectionId;
+        m_healthLastNs=0;m_healthPrevious={};m_previousCycles={};m_rateReady=false;
     }
-    const double nan=std::numeric_limits<double>::quiet_NaN();
+    if(!m_timestampDisplayCheck)updateComparison(serial,metadataBatch,edgeBatch);
+    m_frameImu.context(serial.connectionId,serial.clockEpoch,cameraSession);
+    m_frameImu.setClockConfirmed(m_midpointConfirmed->isChecked());
+    if(saving) {
+        m_recordFrameImu.setClockConfirmed(m_midpointConfirmed->isChecked());
+    }
+    const auto groupInputDrops=serial.frameImuQueueDropped>=m_lastFrameImuQueueDropped?
+        serial.frameImuQueueDropped-m_lastFrameImuQueueDropped:serial.frameImuQueueDropped;
+    m_lastFrameImuQueueDropped=serial.frameImuQueueDropped;
+    m_frameImu.noteInputLoss(groupInputDrops);
+    if(saving)m_recordFrameImu.noteInputLoss(groupInputDrops);
+    for(const auto &imu:serialBatch.imus) {
+        if(imu.value("receive_source")!="serial_live")continue;
+        m_frameImu.imu(imu);
+        if(insideSaveWindow(imu.value("host_mono_ns").toInteger())&&quint64(imu.value("serial_connection_id").toInteger())==m_recordConnection) {
+            m_recordFrameImu.context(m_recordConnection,quint32(imu.value("epoch").toInteger()),m_recordCameraSession);
+            m_recordFrameImu.imu(imu);
+        }
+    }
+    for(const auto &edge:edgeBatch) if(edge.value("receive_source")=="serial_live") {
+        if(!m_timestampDisplayCheck){m_liveCycleAudit.edge(edge);m_verification.edge(edge);}
+        if(!recordingBusy()||insideSaveWindow(edge.value("host_mono_ns").toInteger())) {
+            m_cycleAudit.edge(edge);m_exposure.edge(edge);
+            m_calibration.observeSerialEpoch(quint32(edge.value("epoch").toInteger()));
+        }
+    }
     for(const auto &sample:m_serial.takePlotSamples()) {
         if(m_havePlotEpoch&&sample.epoch!=m_plotEpoch) resetPlots();
         m_havePlotEpoch=true; m_plotEpoch=sample.epoch;
         if(sample.channel<0) {
             if(m_imuOriginUs<0) m_imuOriginUs=sample.deviceUs;
             const double t=(sample.deviceUs-m_imuOriginUs)/1e6;
-            m_accelPlot->append(t,{sample.values[0],sample.values[1],sample.values[2]},sample.gap);
-            m_gyroPlot->append(t,{sample.values[3],sample.values[4],sample.values[5]},sample.gap);
             if(m_overviewAccel)m_overviewAccel->append(t,{sample.values[0],sample.values[1],sample.values[2]},sample.gap);
             if(m_overviewGyro)m_overviewGyro->append(t,{sample.values[3],sample.values[4],sample.values[5]},sample.gap);
         }
     }
     for(const auto &edge:edgeBatch) m_timeline->addEdge(edge);
-    const auto metadataBatch=m_capture->takeMetadata();
     m_eventModel->append(edgeBatch,metadataBatch);
+    QByteArray receivedRows;
     for(const auto &metadata:metadataBatch) {
-        if(metadata.frameTimeValid&&!metadata.referenceOnly) {
+        if(!m_timestampDisplayCheck&&serial.connected&&!serial.replay&&metadata.receivedNs>=serial.connectedNs) {
+            m_frameImu.frame(metadata,epoch2000());
+            m_liveCycleAudit.frame(metadata,epoch2000());
+        }
+        if(insideSaveWindow(metadata.receivedNs))
+            m_recordFrameImu.frame(metadata,epoch2000());
+        if(!m_timestampDisplayCheck)m_verification.frame(metadata,epoch2000());
+        m_latestTimestampFrame.observe(metadata);
+        const bool useForAnalysis=!recordingBusy()||insideSaveWindow(metadata.receivedNs);
+        if(useForAnalysis||(saving&&metadata.receivedNs<m_recordStartNs))m_cycleAudit.frame(metadata,epoch2000());
+        if(insideSaveWindow(metadata.receivedNs))
+            receivedRows+=QJsonDocument(metadata.json(epoch2000())).toJson(QJsonDocument::Compact)+'\n';
+        if(useForAnalysis&&metadata.frameTimeValid&&!metadata.referenceOnly) {
             const qint64 us=metadata.unixUs(epoch2000());
             if(metadata.captureSession==m_deviceClockSession&&m_deviceClockLastUs>0) {
                 const qint64 delta=us-m_deviceClockLastUs;
                 if(qAbs(delta)>1000000LL) {
+                    m_verification.videoClockJump(metadata,m_deviceClockLastUs,epoch2000());
                     ++m_deviceTimeJumps;m_calibrationRewarmNs=Protocol::monotonicNs();
                     if(m_discontinuityLog.isOpen()) {
                         const auto row=QStringLiteral("%1,%2,%3,%4,%5,%6,device_time_jump\n")
@@ -548,9 +767,8 @@ void SyncPanel::poll() {
             }
             m_deviceClockSession=metadata.captureSession;m_deviceClockLastUs=us;
         }
-        m_calibration.observeFrame(metadata,epoch2000());
+        if(useForAnalysis){m_calibration.observeFrame(metadata,epoch2000());m_exposure.frame(metadata,epoch2000());}
         m_timeline->addFrame(metadata);
-        m_exposure.frame(metadata,epoch2000());
         exportFrame(metadata);
         if(metadata.captureSession!=m_frameSession) {
             m_framePlot->clear(); m_frameOriginUs=-1; m_lastFrameUs=-1; m_frameSession=metadata.captureSession;
@@ -561,11 +779,24 @@ void SyncPanel::poll() {
             m_framePlot->clear(); m_frameOriginUs=us; m_lastFrameUs=-1; m_frameSession=metadata.captureSession;
         }
         if(m_frameOriginUs<0) m_frameOriginUs=us;
-        const auto pair=pairInfo(metadata);
-        m_framePlot->append((us-m_frameOriginUs)/1e6,{m_lastFrameUs>=0?(us-m_lastFrameUs)/1000.0:nan,pair["state"]=="receive_paired"?pair["imu_minus_video_ms"].toDouble():nan,nan});
         m_lastFrameUs=us;
     }
-    m_exposure.advance(Protocol::monotonicNs()); collectExposureResults();
+    if(!receivedRows.isEmpty()&&m_receivedLog.isOpen()&&m_receivedLog.write(receivedRows)!=receivedRows.size())
+        m_exposureRecordError=QStringLiteral("原始接收帧元数据写入失败");
+    const auto pairIssues=m_videoFirst.takeIssues();
+    if(!m_timestampDisplayCheck) {
+        m_verification.faults(serial.receiveFaults,serial.driverFaults);
+        m_verification.strobeFaults(pairIssues);
+    }
+    if(saving&&!pairIssues.isEmpty())observeCaptureIssues(serial,Protocol::monotonicNs(),pairIssues);
+    const auto analysisNs=Protocol::monotonicNs();
+    collectFrameImu(analysisNs);
+    m_exposure.advance(analysisNs); collectExposureResults();
+    m_cycleAudit.advance(analysisNs); collectCycleResults();
+    if(!m_timestampDisplayCheck) {
+        m_liveCycleAudit.advance(Protocol::monotonicNs());
+        for(const auto &row:m_liveCycleAudit.takeRows())m_verification.cycle(row);
+    }
     if(m_calibrationRewarmNs>0&&!m_finishingRecording&&m_calibrationWanted&&m_midpointConfirmed->isChecked()&&
        Protocol::monotonicNs()-m_calibrationRewarmNs>3000000000LL&&m_calibrationAutoRestarts<20) {
         ++m_calibrationAutoRestarts;m_calibrationRewarmNs=0;
@@ -575,7 +806,10 @@ void SyncPanel::poll() {
     }
     // Follow incoming frame headers even while video decompression is paused.
     if(!metadataBatch.isEmpty()&&m_capture->running()) {m_preview=metadataBatch.back(); m_filePreview=false; m_hasPreview=true;}
-    if(isVisible()&&m_tabs->currentWidget()==m_plotPage) for(auto *plot:{m_accelPlot,m_gyroPlot,m_edgePlot,m_framePlot}) plot->update();
+    if(isVisible()&&m_tabs->currentWidget()==m_plotPage&&workStart-m_lastPlotPaintNs>=50000000LL) {
+        m_lastPlotPaintNs=workStart;
+        for(auto *plot:{m_accelPlot,m_gyroPlot,m_edgePlot,m_framePlot}) plot->update();
+    }
 
     m_connect->setEnabled(!running&&!recordingBusy());m_disconnect->setEnabled(running&&!m_finishingRecording);
     m_replay->setEnabled(!running&&!recordingBusy());m_port->setEnabled(!running&&!recordingBusy());m_baud->setEnabled(!running&&!recordingBusy());
@@ -597,9 +831,13 @@ void SyncPanel::poll() {
     if(m_rateStartNs==0) m_rateStartNs=now;
     if(now-m_rateStartNs>=1000000000LL) {m_imuRate=(serial.imuCount-m_lastImus)*1e9/(now-m_rateStartNs); m_rateStartNs=now; m_lastImus=serial.imuCount;}
     updateImuOverview(serial,now);
+    if(isVisible())updateLatestTimestampDisplays();
+    updateHealth(serial,now);
+    if(isVisible()&&!m_timestampDisplayCheck)updateFrameCounters(serial,now);
+    if(now-m_lastVerificationUiNs>=100000000LL){m_lastVerificationUiNs=now;updateVerification(serial,now);}
     // Camera preview remains responsive when the synchronization tab is hidden:
     // keep receiving/recording, but defer table allocation and label layouts.
-    if(isVisible()&&now-m_lastTextNs>=20000000LL) {
+    if(isVisible()&&now-m_lastTextNs>=100000000LL) {
     m_lastTextNs=now;
     serial=m_serial.snapshot(); // Latest published values, after analysis work.
     const QString state=serial.replay?running?QStringLiteral("文件回放中"):QStringLiteral("文件回放 / 末次数据"):serial.connected?QStringLiteral("串口已连接"):QStringLiteral("串口未连接 / 末次数据");
@@ -609,7 +847,8 @@ void SyncPanel::poll() {
         .arg(serial.parseMs,0,'f',2).arg(serial.maxParseMs,0,'f',2).arg(serial.processingMs,0,'f',2)
         .arg(serial.driverQueued).arg(serial.maxDriverQueued).arg(serial.driverOverruns)
         .arg(serial.lastReceiveNs?qMax(qint64(0),now-serial.lastReceiveNs)/1e6:0,0,'f',1).arg(m_uiIntervalMs,0,'f',1).arg(m_uiWorkMs,0,'f',1);
-    m_serialInfo->setText(m_serialInfo->text()+"\n"+diagnostics);
+    m_serialInfo->setText(m_serialInfo->text()+QStringLiteral(" · IMU丢包率 %1% · 重复 %2\n")
+        .arg(serial.imuLossPercent(),0,'f',5).arg(serial.imuDuplicates)+diagnostics);
     m_serialInfo->setText(m_serialInfo->text()+QStringLiteral(" · 读取 %1 ms / %2 B · 发布距今 %3 ms")
         .arg(serial.readMs,0,'f',1).arg(serial.lastBatchBytes)
         .arg(serial.publishedNs?qMax(qint64(0),now-serial.publishedNs)/1e6:0,0,'f',1));
@@ -617,20 +856,16 @@ void SyncPanel::poll() {
     if(m_tabs->currentWidget()==m_plotPage) {
         m_deltaInfo->setText((m_timeline->isPaused()?QStringLiteral("冻结图表 · "):QStringLiteral("最新接收 · "))+
             m_timeline->comparisonText().section('\n',0,0));
-        auto latest=m_timeline->latestTimestampTexts();
-        for(int ch=0;ch<2;++ch) if(m_latestMidpoints[ch].value("midpoint_available").toBool())
-            latest[ch+1]+=QStringLiteral("\n◇ ")+m_latestMidpoints[ch].value("exposure_midpoint_utc").toString();
-        for(int i=0;i<3;++i) if(m_latestTimes[i]->text()!=latest[i]) m_latestTimes[i]->setText(latest[i]);
         QStringList midpointSummary;
         for(int ch=0;ch<2;++ch) if(m_latestMidpoints[ch].value("midpoint_available").toBool())
             midpointSummary.append(QStringLiteral("%1 帧#%2 · 原始−中点 %3 μs").arg(ch==0?"PA15":"PB3")
                 .arg(m_latestMidpoints[ch].value("frame_seq").toInteger()).arg(m_latestMidpoints[ch].value("raw_minus_midpoint_us").toDouble(),0,'f',3));
         if(!midpointSummary.isEmpty()) m_deltaInfo->setText(QStringLiteral("◇ 中点对应帧：")+midpointSummary.join(QStringLiteral(" | ")));
         const auto mode=m_timeline->isPaused()?QStringLiteral("图表已暂停（上方仍为最新接收）"):
-            m_timeline->followsLatest()?QStringLiteral("正在实时跟随"):QStringLiteral("历史浏览 · 点击回到实时");
-        m_viewState->setText(mode+QStringLiteral(" · %1 ms").arg(m_timeline->timeWindow()*1000,0,'g',4));
+            m_timeline->followsSelectedPair()?QStringLiteral("跟随已配对帧（核对延后约2秒）"):m_timeline->followsLatest()?QStringLiteral("正在实时跟随"):QStringLiteral("历史浏览 · 点击回到实时");
+        m_viewState->setText((m_timeline->followsSelectedPair()&&!m_timeline->isPaused()?QStringLiteral("跟随已配对帧（核对延后约2秒）"):mode)+QStringLiteral(" · %1 ms").arg(m_timeline->timeWindow()*1000,0,'g',4));
         m_viewState->setStyleSheet(m_timeline->followsLatest()&&!m_timeline->isPaused()?
-            "color:#58d7ba; font-weight:600;":"color:#ffbf69; font-weight:600;");
+            "color:#218769; font-weight:600;":"color:#b07822; font-weight:600;");
     }
     m_timelineInfo->setText((!serial.connected&&!serial.replay?QStringLiteral("串口未连接 / 末次数据。 "):QString())+m_timeline->status());
     if(!serial.error.isEmpty()) m_serialInfo->setText(m_serialInfo->text()+"\n"+serial.error);
@@ -650,10 +885,10 @@ void SyncPanel::poll() {
     m_channelInfo->setText(channels.isEmpty()?(serial.edgeCount?QStringLiteral("已收到逐沿事件；等待 A55A 状态包以显示周期与占空比"):QStringLiteral("等待 A55B 边沿包 / A55A 状态包；旧固件没有逐沿包时不生成事件")):channels.join('\n'));
     // Heavier tables have independent refresh limits; the latest-value labels
     // no longer wait for a 100 ms whole-dashboard refresh.
-    if(m_tabs->currentIndex()==0&&now-m_lastEdgeViewNs>=100000000LL) {
+    if(m_edges->isVisible()&&now-m_lastEdgeViewNs>=100000000LL) {
         m_lastEdgeViewNs=now; updateEdges(serial);
     }
-    if(m_tabs->currentWidget()==m_plotPage&&now-m_lastEventViewNs>=100000000LL&&m_eventRevision!=m_eventModel->revision()) {
+    if(m_eventTable->isVisible()&&now-m_lastEventViewNs>=100000000LL&&m_eventRevision!=m_eventModel->revision()) {
         m_lastEventViewNs=now; m_eventRevision=m_eventModel->revision();
         if(m_followEvents->isChecked()) m_eventTable->scrollToBottom();
         m_eventInfo->setText(QStringLiteral("%1条事件 · %2 · 设备UTC精确显示到μs；无效时间单独标记，完整历史请开始记录。")
@@ -668,18 +903,589 @@ void SyncPanel::poll() {
         QStorageInfo disk(m_deviceDirectory.isEmpty()?m_recordDirectory:m_deviceDirectory);
         if(disk.isValid()) {
             m_diskFreeBytes=disk.bytesAvailable();
-            if(m_diskFreeBytes>=0&&m_diskFreeBytes<2LL*1024*1024*1024)
-                stopRecording(QStringLiteral("磁盘剩余空间不足 2 GiB，已安全停止录制"));
+            if(m_diskFreeBytes>=0&&m_diskFreeBytes<256LL*1024*1024)
+                stopRecording(QStringLiteral("磁盘剩余空间不足 256 MiB，已安全停止文本采集"));
         }
     }
     if(recordingBusy()&&!m_finishingRecording&&now-m_recordStatusNs>=250000000LL) {
         m_recordStatusNs=now;const auto video=m_capture->recorder().state();
-        const auto text=QStringLiteral("录制 %1 s · 已保存 %2 帧 · 缓存 %3 MB · 磁盘剩余 %4 GB · %5")
+        const auto text=QStringLiteral("文本采集 %1 s · 已记录 %2 帧时间戳 · 缓存 %3 MB · 磁盘剩余 %4 GB · %5")
             .arg((now-m_recordStartNs)/1e9,0,'f',1).arg(video.written).arg(video.queuedBytes/1048576.0,0,'f',1)
             .arg(m_diskFreeBytes>=0?QString::number(m_diskFreeBytes/1073741824.0,'f',1):QStringLiteral("—")).arg(m_recordDirectory);
         m_recordInfo->setText(text);emit recordingChanged(true,false,text);
     }
     if(!serial.recordError.isEmpty()&&serial.recordError!=m_reportedError){m_reportedError=serial.recordError;emit message(serial.recordError);stopRecording(serial.recordError);}
+    if(recordingBusy()&&!m_finishingRecording&&!m_issueLog.error().isEmpty())stopRecording(m_issueLog.error());
+}
+void SyncPanel::updateLatestTimestampDisplays(bool displayCheck) {
+    displayCheck=displayCheck||m_timestampDisplayCheck;
+    const auto serial=m_serial.snapshot();const auto now=Protocol::monotonicNs();
+    auto shared=m_liveCycleAudit.latestSharedFrame();
+    if(m_manualPairSelection)shared=m_displayedPair;
+    const auto pa=shared.value("pa15").toObject(),pb=shared.value("pb3").toObject();
+    const auto utcUs=pa.value("raw_frame_unix_us").toInteger();
+    auto imu=displayCheck?m_timestampCheckImu:m_serial.imuNearestUtc(utcUs,serial.connectionId,quint32(pa.value("serial_epoch").toInteger()));
+    const bool ready=!pa.isEmpty()&&!pb.isEmpty()&&!imu.isEmpty()&&(displayCheck||
+        (m_capture->running()&&serial.connected&&!serial.replay&&
+         pa.value("capture_session").toInteger()==qint64(m_capture->sessionId())&&
+         pa.value("serial_connection_id").toInteger()==qint64(serial.connectionId)&&
+         pa.value("serial_epoch").toInteger()==serial.imu.value("epoch").toInteger()&&
+         now-pa.value("frame_host_ns").toInteger()<= (m_manualPairSelection?6000000000LL:3500000000LL)));
+    TimestampDisplayRows rows{};
+    if(ready) {
+        LatestValidFrame frame;Protocol::FrameMetadata f;f.sampleValid=f.frameTimeValid=f.sequenceValid=true;
+        f.asciiUnixUs=utcUs;f.sequence=quint32(pa.value("first_frame_seq").toInteger());
+        f.captureSession=quint64(pa.value("capture_session").toInteger());f.localIndex=quint64(pa.value("first_receive_index").toInteger());
+        frame.observe(f);rows=alignedTimestampRows(frame,imu,QJsonArray{pa,pb},epoch2000());
+        m_displayedPair=shared;
+        const double skew=(pa.value("midpoint_unix_ns").toString().toLongLong()-pb.value("midpoint_unix_ns").toString().toLongLong())/1000.0;
+        m_pairedMetrics->setText(QStringLiteral("%1 #%2\n两路曝光中点差：%3 µs（仅参考）\n视频 − PA15中点：%4 µs\n视频 − PB3中点：%5 µs\nIMU #%6 − 视频：%7 µs\n原始时间差；未扣除固定偏移。")
+            .arg(m_manualPairSelection?QStringLiteral("选中的已核对帧"):QStringLiteral("最近已完成核对帧")).arg(f.sequence)
+            .arg(qAbs(skew),0,'f',3).arg(pa.value("frame_minus_midpoint_us").toDouble(),0,'f',3)
+            .arg(pb.value("frame_minus_midpoint_us").toDouble(),0,'f',3).arg(imu.value("seq").toInt())
+            .arg((imu.value("utc_unix_us").toInteger()-utcUs)*1.0,0,'f',3));
+        m_timeline->setSelectedPair(shared);
+    } else {
+        m_pairedMetrics->setText(QStringLiteral("等待完整配对\n需要同一视频帧、两路完整曝光周期和有效IMU。\n最近结果约延后2秒；未配齐不混用各路最新值。"));
+        m_timeline->setSelectedPair({});
+    }
+    for(int i=0;i<8;++i) {
+        const bool visible=!rows[i].utc.isEmpty();m_latestTimes[i]->setText(rows[i].utc);m_latestTimeNames[i]->setText(rows[i].label);
+        m_latestTimes[i]->setVisible(visible);m_latestTimeNames[i]->setVisible(visible);
+    }
+    m_latestTimestampBox->show();
+}
+QJsonObject SyncPanel::verificationTransport(const SerialSnapshot &serial) const {
+    const auto camera=m_capture->health(),audit=m_liveCycleAudit.summary();
+    const auto channels=audit.value("channels").toArray();
+    QJsonObject result{{"metadata_dropped",camera.value("metadata_queue_dropped")},{"serial_crc",qint64(serial.badCrc)},
+        {"serial_edge_gaps",qint64(serial.edgeGaps)},{"serial_edge_duplicates",qint64(serial.edgeDuplicates)},
+        {"serial_imu_gaps",qint64(serial.imuGaps)},{"serial_imu_duplicates",qint64(serial.imuDuplicates)},
+        {"driver_overruns",qint64(serial.driverOverruns)},{"serial_edge_queue_dropped",qint64(serial.exposureEdgesDropped)},
+        {"driver_framing_errors",qint64(serial.driverFramingErrors)},{"driver_parity_errors",qint64(serial.driverParityErrors)},
+        {"driver_break_events",qint64(serial.driverBreaks)},
+        {"cycle_queue_dropped",audit.value("queue_drops")},{"cycle_row_dropped",audit.value("row_drops")},
+        {"device_time_jumps",qint64(m_deviceTimeJumps)},{"firmware_report_drops",serial.status.value("report_drops")}};
+    const auto diagnostic=serial.status.value("diagnostics").toObject();
+    for(const auto &name:QStringList{"dma_errors","dma_stalls","dma_discarded_bytes","imu_spi_errors"})
+        if(diagnostic.contains(name))result["firmware_"+name]=diagnostic.value(name);
+    for(int ch=0;ch<2;++ch) {
+        result[QStringLiteral("invalid_edges_%1").arg(ch)]=channels[ch].toObject().value("invalid_edge_transitions");
+        const auto field=QStringLiteral("same_level_irqs%1").arg(ch);
+        if(diagnostic.contains(field))result["capture_"+field]=diagnostic.value(field);
+    }
+    for(const auto &edge:serial.edges) {
+        const auto ch=edge.value("channel").toInt();
+        for(const auto &key:{QStringLiteral("uart_dropped"),QStringLiteral("capture_overruns")})
+            result[key+QString::number(ch)]=qMax(result.value(key+QString::number(ch)).toInteger(),edge.value(key).toInteger());
+    }
+    return result;
+}
+void SyncPanel::toggleVerification() {
+    if(!m_verification.active()&&!m_verification.settling())poll();
+    const auto now=Protocol::monotonicNs();const auto serial=m_serial.snapshot();
+    if(m_verification.active()) {
+        m_verification.transport(verificationTransport(serial),now);m_verification.end(now);m_exportWhenSettled=true;
+    } else if(!m_verification.settling()) {
+        if(!m_capture->running()||!serial.connected||serial.replay||!serial.imu.value("utc_valid").toBool()||
+           now-serial.lastReceiveNs>1000000000LL||now-m_capture->lastReceiveNs()>1000000000LL||!m_midpointConfirmed->isChecked()) {
+            emit message(QStringLiteral("请先一键启动，确认视频与串口时间有效后开始对应验证；不必等待曝光信号已经正常配对。"));return;
+        }
+        m_verification.begin(now,m_capture->sessionId(),serial.connectionId,quint32(serial.imu.value("epoch").toInteger()),verificationTransport(serial));
+        std::array<qint64,2> timeouts{};const auto periods=m_liveCycleAudit.latestCompleteCycles();
+        for(int ch=0;ch<2;++ch)timeouts[ch]=qMax(1000000000LL,qint64(periods[ch].toObject().value("period_us").toDouble()*3000));
+        m_verification.setExposureTimeouts(timeouts);
+        m_verificationImu={};m_verificationReceiveEvidence={};m_receiveEvidenceFrozen=false;
+        m_exportWhenSettled=false;m_manualPairSelection=false;m_timelineDomain->setCurrentIndex(0);m_timeline->focusSelectedPair();
+        emit message(QStringLiteral("已开始视频与曝光对应验证：每周期一帧、每帧有双路曝光；缺帧和边沿异常单独记录。"));
+    }
+    updateVerification(serial,now);
+}
+void SyncPanel::updateVerification(const SerialSnapshot &serial,qint64 now) {
+    if(m_timestampDisplayCheck)now=m_liveCycleAudit.latestSharedFrame().value("pa15").toObject().value("frame_host_ns").toInteger();
+    const bool wasSettling=m_verification.settling();
+    if(!m_timestampDisplayCheck&&(m_verification.active()||m_verification.settling())) {
+        const auto current=m_verification.summary(now);
+        QString reason;
+        if(!m_capture->running())reason=QStringLiteral("相机视频流断开");
+        else if(!serial.connected||serial.replay)reason=QStringLiteral("实时串口断开");
+        else if(current.value("capture_session").toInteger()!=qint64(m_capture->sessionId()))reason=QStringLiteral("相机会话已变化");
+        else if(current.value("serial_connection_id").toInteger()!=qint64(serial.connectionId))reason=QStringLiteral("串口会话已变化");
+        else if(current.value("serial_epoch").toInteger()!=serial.imu.value("epoch").toInteger())reason=QStringLiteral("MCU 时钟段已变化");
+        else if(now-m_capture->lastReceiveNs()>1000000000LL)reason=QStringLiteral("视频超过 1 秒未更新");
+        else if(now-serial.lastReceiveNs>1000000000LL)reason=QStringLiteral("串口超过 1 秒未更新");
+        else if(!serial.imu.value("utc_valid").toBool())reason=QStringLiteral("当前串口 IMU 的设备 UTC 无效");
+        if(!reason.isEmpty())m_verification.interrupt(now,reason);
+        else m_verification.transport(verificationTransport(serial),now);
+    }
+    m_verification.advance(now);
+    m_verification.faults(serial.receiveFaults,serial.driverFaults);
+    const auto report=m_verification.summary(now);const auto state=report.value("state").toString();
+    const auto transport=report.value("transport_delta").toObject();
+    const auto missingEdges=transport.value("serial_edge_gaps").toInteger();
+    if(m_verification.started()&&!m_receiveEvidenceFrozen) {
+        const auto select=[&](const QJsonArray &events) {
+            QJsonArray result;const auto first=report.value("started_host_ns").toInteger(),last=report.value("ended_host_ns").toInteger();
+            for(const auto &event:events){const auto host=event.toObject().value("host_mono_ns").toInteger();if(host>=first&&(!last||host<=last))result.append(event);}
+            return result;
+        };
+        m_verificationReceiveEvidence={{"port",serial.port},{"baud",serial.baud},{"format","8N1"},
+            {"serial_connection_id",qint64(serial.connectionId)},{"decoder_faults",select(serial.receiveFaults)},
+            {"windows_uart_errors",select(serial.driverFaults)},
+            {"retention_note","Last 32 decoder faults and last 16 UART error events; filtered to verification host-time segment"},
+            {"interpretation","An exposure-record gap does not prove a missing physical exposure or a missing video frame"}};
+        if(report.value("completed").toBool())m_receiveEvidenceFrozen=true;
+    }
+    QString text,color;
+    if(state=="pass"){text=QStringLiteral("已结算视频帧与曝光周期一一对应");color="#218769";}
+    else if(state=="video_error"){text=QStringLiteral("视频接收/时间戳异常：缺帧、坏帧或帧号异常");color="#c7473a";}
+    else if(state=="exposure_error"){
+        text=missingEdges>0?QStringLiteral("曝光边沿报文缺失 %1 条 · 请核查串口接收").arg(missingEdges):QStringLiteral("曝光信号接收异常：停更、序列异常或溢出");
+        color="#c7473a";
+    }
+    else if(state=="correspondence_error"){text=QStringLiteral("视频帧与曝光周期未一一对应");color="#c7473a";}
+    else if(state=="link_error"){text=QStringLiteral("采集链路异常，无法确认完整对应");color="#b07822";}
+    else if(state=="interrupted"){text=QStringLiteral("验证中断 · ")+report.value("interrupt_reason").toString();color="#b07822";}
+    else if(state=="settling"){text=QStringLiteral("正在结算最后约2秒数据");color="#6e7d90";}
+    else {text=m_verification.started()?QStringLiteral("等待本段视频与曝光完整核对"):QStringLiteral("待验证 · 请点击开始对应验证");color="#6e7d90";}
+    if(report.value("completed").toBool()&&state!="interrupted")text=QStringLiteral("本段已结束 · ")+text;
+    m_verificationAuditConclusion=text;
+    if(m_verification.active()&&report.value("data_error").toBool()&&
+       report.value("live_reception").toObject().value("normal").toBool()) {
+        text=QStringLiteral("实时接收与配对正常（已恢复）· 历史异常见下方记录");color="#218769";
+    }
+    m_verificationState->setText(text);m_verificationState->setStyleSheet(QStringLiteral("font-size:19px;font-weight:600;color:%1;").arg(color));
+    const auto video=report.value("video").toObject();const auto channels=report.value("channels").toArray();
+    QStringList history;
+    if(m_verification.started()) {
+        history.append(QStringLiteral("本段历史：边沿报文缺失 %1 条 · CRC失败候选 %2 次 · 视频缺帧 %3 · 曝光记录不足 %4 帧")
+            .arg(missingEdges).arg(transport.value("serial_crc").toInteger()).arg(video.value("sequence_missing").toInteger())
+            .arg(report.value("video_without_exposure").toInteger()));
+        const auto events=report.value("fault_history").toArray();
+        if(!events.isEmpty())history.append(QStringLiteral("最近异常（界面最多4条，详细记录见导出）："));
+        for(qsizetype i=qMax(qsizetype(0),events.size()-4);i<events.size();++i) {
+            const auto event=events[i].toObject();QString details;
+            if(event.value("kind")=="sequence_gap") {
+                const bool edge=event.value("record_kind")=="edge";
+                const QString channel=edge?(event.value("channel").toInt()==0?"PA15":"PB3"):"IMU";
+                details=QStringLiteral("%1 缺少 %2 条，序号 %3～%4").arg(channel).arg(event.value("sequence_gap").toInt())
+                    .arg(event.value("missing_first_seq").toInt()).arg(event.value("missing_last_seq").toInt());
+            } else if(event.value("kind")=="crc_candidate_failed")details=QStringLiteral("报文 CRC 候选校验失败，原始字节已留存");
+            else if(event.value("kind")=="driver_error")details=QStringLiteral("串口驱动错误，标志 %1").arg(event.value("flags").toInteger());
+            else details=event.value("kind").toString();
+            history.append(QStringLiteral("本段 +%1 秒：%2").arg(event.value("seconds_since_start").toDouble(),0,'f',3).arg(details));
+        }
+    }
+    m_verificationHistory->setText(history.join('\n'));
+    const bool lossKnown=video.value("unique_sequence_frames").toInteger()>1&&video.value("without_sequence").toInteger()==0&&video.value("backwards_or_resets").toInteger()==0;
+    const auto loss=lossKnown?QStringLiteral("%1%（帧号推算）").arg(video.value("loss_percent").toDouble(),0,'f',5):QStringLiteral("未知／样本不足");
+    m_verificationMetrics->setText(QStringLiteral("视频：缺帧 %1 · 重复 %2 · 坏帧 %3 · 丢帧率 %4；曝光记录不足、暂不能核对 %5 帧 · 无效时间戳 %6")
+        .arg(video.value("sequence_missing").toInteger()).arg(video.value("duplicates").toInteger()).arg(report.value("bad_video_frames").toInteger())
+        .arg(loss).arg(report.value("video_without_exposure").toInteger()).arg(report.value("invalid_video_utc").toInteger()));
+    QStringList cycleCounts;
+    for(int ch=0;ch<2;++ch) {
+        const auto c=channels[ch].toObject();
+        cycleCounts.append(QStringLiteral("%1：↑%2 / ↓%3 · 一帧周期%4 / 无视频%5 / 多视频%6 · 曝光记录不足%7%8")
+            .arg(ch==0?QStringLiteral("PA15"):QStringLiteral("PB3")).arg(c.value("rising_edges").toInteger()).arg(c.value("falling_edges").toInteger())
+            .arg(c.value("one_frame").toInteger()).arg(c.value("no_frame").toInteger()).arg(c.value("multiple_frames").toInteger())
+            .arg(c.value("video_without_exposure").toInteger()).arg(c.value("signal_timeout").toBool()?QStringLiteral(" · 信号停更"):QString()));
+    }
+    m_verificationCounts->setText(QStringLiteral("本段接收 %1 帧 · 双路同帧匹配 %2 帧 · 已结算覆盖 %3 帧 · 待结算 %4 帧 · 首尾边界 %5 帧 · 无法核对 %7 帧\n%6\n按同源原始UTC逐周期核对，预留约2秒迟到数据；首尾不完整周期单列，两路曝光中点差仅作参考。")
+        .arg(video.value("received").toInteger()).arg(report.value("paired_frames").toInteger()).arg(report.value("covered_video_frames").toInteger())
+        .arg(report.value("pending_video_frames").toInteger()).arg(report.value("boundary_video_frames").toInteger()).arg(cycleCounts.join(QStringLiteral("；"))).arg(report.value("unverifiable_video_frames").toInteger()));
+    m_verificationCounts->setText(m_verificationCounts->text()+QStringLiteral("\n接收诊断：CRC失败候选 %1 次 · 边沿序号缺失 %2 条 · 帧格式错误 %3 / 校验错误 %4 / Break %5；曝光记录不足不等于视频丢帧。")
+        .arg(transport.value("serial_crc").toInteger()).arg(missingEdges).arg(transport.value("driver_framing_errors").toInteger())
+        .arg(transport.value("driver_parity_errors").toInteger()).arg(transport.value("driver_break_events").toInteger()));
+    if(m_timestampDisplayCheck)m_verificationCounts->setText(QStringLiteral("合成界面检查，非硬件测试 · ")+m_verificationCounts->text());
+    const auto duration=[](double seconds){const auto n=qint64(seconds);return QStringLiteral("%1:%2:%3").arg(n/3600,2,10,QChar('0')).arg(n/60%60,2,10,QChar('0')).arg(n%60,2,10,QChar('0'));};
+    m_verificationClock->setText(QStringLiteral("本段验证时长 %1 · 本次开流时长 %2").arg(duration(report.value("elapsed_seconds").toDouble()),duration(m_capture->elapsed()/1000.0)));
+    m_verifyButton->setEnabled(!m_verification.settling());m_verifyButton->setText(m_verification.active()?QStringLiteral("结束并导出"):QStringLiteral("开始对应验证"));
+    const bool previousAvailable=!m_verification.started()&&!m_lastVerificationExport.report.isEmpty();
+    m_verifyExport->setEnabled(report.value("completed").toBool()||previousAvailable);
+    m_verifyExport->setText(previousAvailable?QStringLiteral("导出上次结果"):QStringLiteral("导出结果"));
+    const auto pa=report.value("latest_pair").toObject().value("pa15").toObject();
+    if(!pa.isEmpty()) {
+        const auto imu=m_timestampDisplayCheck?m_timestampCheckImu:m_serial.imuNearestUtc(pa.value("raw_frame_unix_us").toInteger(),serial.connectionId,quint32(pa.value("serial_epoch").toInteger()));
+        if(!imu.isEmpty()) {
+            m_verificationImu=imu;m_verificationImu["paired_receive_index"]=pa.value("first_receive_index");m_verificationImu["capture_session"]=pa.value("capture_session");
+        } else if(m_verificationImu.value("paired_receive_index")!=pa.value("first_receive_index"))m_verificationImu={};
+    }
+    if(wasSettling&&!m_verification.settling()&&m_exportWhenSettled){m_exportWhenSettled=false;QTimer::singleShot(0,this,&SyncPanel::exportVerification);}
+}
+SyncPanel::VerificationExport SyncPanel::completedVerificationExport() const {
+    auto report=m_verification.summary(Protocol::monotonicNs());
+    if(!report.value("completed").toBool())return {};
+    report["application_version"]=QCoreApplication::applicationVersion();
+    report["nearest_imu_for_latest_pair"]=m_verificationImu;
+    report["verification_conclusion"]=report.value("state")=="interrupted"?
+        QStringLiteral("验证中断 · ")+report.value("interrupt_reason").toString():m_verificationAuditConclusion;
+    report["live_reception_conclusion"]=m_verificationState->text();
+    report["receive_diagnostics"]=m_verificationReceiveEvidence;
+    if(report.value("capture_session").toInteger()==qint64(m_capture->sessionId()))
+        report["video_receive_diagnostics"]=textOnlyVideoDiagnostics(m_capture->receiveDiagnostics(report.value("started_host_ns").toInteger(),report.value("ended_host_ns").toInteger()));
+    else report["video_receive_diagnostics"]=QJsonObject{{"available",false},{"reason","Capture session has changed"}};
+    return {report,m_verification.events()};
+}
+void SyncPanel::exportVerification() {
+    auto output=completedVerificationExport();
+    if(output.report.isEmpty()&&!m_verification.started())output=m_lastVerificationExport;
+    if(output.report.isEmpty())return;
+    const auto defaultDirectory=m_recordBaseDirectory.isEmpty()?QCoreApplication::applicationDirPath():m_recordBaseDirectory;
+    const auto path=QFileDialog::getSaveFileName(this,QStringLiteral("保存同步验证 HTML 报告"),QDir(defaultDirectory).filePath(
+        QStringLiteral("SyncVerification_%1.html").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz"))),QStringLiteral("HTML 报告 (*.html)"));
+    if(path.isEmpty())return;
+    auto jsonPath=path.endsWith(".html",Qt::CaseInsensitive)?path.chopped(5):path;
+    if(!jsonPath.endsWith(".json",Qt::CaseInsensitive))jsonPath+=".json";
+    output.report["exported_at_utc"]=QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    QString error;
+    const bool saved=writeSyncVerificationReport(jsonPath,output.report,&error,output.events);
+    emit message(saved?QStringLiteral("同步验证 HTML、JSON 摘要和逐条 JSONL 已保存到 ")+QFileInfo(path).absolutePath():
+        QStringLiteral("同步验证报告保存失败：")+error);
+}
+void SyncPanel::exportReceiveDiagnostics() {
+    if(!m_serial.snapshot().bytes){emit message(QStringLiteral("当前连接尚未收到串口数据，暂无接收诊断可导出。"));return;}
+    const auto directory=m_recordBaseDirectory.isEmpty()?QCoreApplication::applicationDirPath():m_recordBaseDirectory;
+    const auto path=QFileDialog::getSaveFileName(this,QStringLiteral("导出串口接收诊断"),QDir(directory).filePath(
+        QStringLiteral("ReceiveDiagnostics_%1.json").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss"))),"JSON (*.json)");
+    if(path.isEmpty())return;
+    // The save dialog runs a nested event loop. Snapshot both streams after
+    // it closes, rather than comparing old serial totals with newer video.
+    const auto serial=m_serial.snapshot();
+    auto counters=comparisonCurrent(serial)?m_videoFirst.summary():QJsonObject{{"ready",false}};
+    counters["definition"]="Exposure cycles use the first complete video's UTC when the clock is shared, using consecutive rise/fall/next-rise edges; host-arrival counts are used when frame UTC is unavailable";
+    const QJsonObject report{{"schema",1},{"application_version",QCoreApplication::applicationVersion()},
+        {"exported_at_utc",QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
+        {"source",serial.replay?"file_replay":"serial_live"},{"port",serial.port},{"baud",serial.baud},{"format","8N1"},
+        {"serial_connection_id",qint64(serial.connectionId)},{"received_bytes",qint64(serial.bytes)},
+        {"imu_received",qint64(serial.imuCount)},{"imu_sequence_missing",qint64(serial.imuGaps)},
+        {"edge_received",qint64(serial.edgeCount)},{"edge_sequence_missing",qint64(serial.edgeGaps)},
+        {"crc_candidate_failures",qint64(serial.badCrc)},{"skipped_bytes",qint64(serial.skipped)},
+        {"driver_overruns",qint64(serial.driverOverruns)},{"driver_framing_errors",qint64(serial.driverFramingErrors)},
+        {"driver_parity_errors",qint64(serial.driverParityErrors)},{"driver_break_events",qint64(serial.driverBreaks)},
+        {"decoder_faults",serial.receiveFaults},{"windows_uart_errors",serial.driverFaults},
+        {"latest_firmware_status",serial.status},
+        {"retention_note","Most recent 32 decoder faults and 16 UART error events for this connection. CRC candidate failures are not a lost-packet count."},
+        {"frame_counters",counters},{"video_stream_totals",m_capture->health()},
+        {"serial_connection_edge_totals",QJsonObject{{"pa15_rising",qint64(serial.risingCount[0])},{"pa15_falling",qint64(serial.fallingCount[0])},
+            {"pb3_rising",qint64(serial.risingCount[1])},{"pb3_falling",qint64(serial.fallingCount[1])}}},
+        {"frame_imu_groups",m_frameImu.summary()},{"latest_frame_imu_group",m_latestFrameImu},
+        {"verification_fault_history",m_verification.summary(Protocol::monotonicNs()).value("fault_history")},
+        {"transport_totals",verificationTransport(serial)},{"video_receive_diagnostics",textOnlyVideoDiagnostics(m_capture->receiveDiagnostics())}};
+    auto output=report;QJsonArray edges;for(const auto &edge:serial.edges)edges.append(edge);output["latest_edges"]=edges;
+    QSaveFile file(path);const auto bytes=QJsonDocument(output).toJson();
+    const bool saved=file.open(QIODevice::WriteOnly)&&file.write(bytes)==bytes.size()&&file.commit();
+    emit message(saved?QStringLiteral("串口接收诊断已保存：")+path:QStringLiteral("串口接收诊断保存失败：")+file.errorString());
+}
+void SyncPanel::collectCycleResults() {
+    QByteArray bytes;
+    for(const auto &row:m_cycleAudit.takeRows())
+        if(recordingBusy()&&!m_finishingRecording) bytes+=QJsonDocument(row).toJson(QJsonDocument::Compact)+'\n';
+    if(!bytes.isEmpty()&&m_cycleLog.isOpen()&&m_cycleLog.write(bytes)!=bytes.size())
+        m_exposureRecordError=QStringLiteral("周期对应核对日志写入失败");
+}
+void SyncPanel::collectFrameImu(qint64 now,bool force) {
+    m_frameImu.advance(now,force);
+    for(const auto &group:m_frameImu.takeGroups()) {m_latestFrameImu=group;emit frameImuReady(group);}
+    const auto summary=m_frameImu.summary();
+    const auto state=m_latestFrameImu.value("status").toString();
+    const QString stateText=state.isEmpty()?QStringLiteral("等待数据"):state=="boundary"?QStringLiteral("首帧边界"):
+        m_latestFrameImu.value("complete").toBool()?QStringLiteral("完整"):
+        m_latestFrameImu.value("data_complete").toBool()?QStringLiteral("数据齐全，公共时钟待确认"):QStringLiteral("数据不完整，详见接收诊断");
+    m_frameImuInfo->setText(QStringLiteral("视频–IMU 分组：已关联 %1 组 · 数据完整 %2 组 · 等待 %3 帧 · 最新帧 #%4 / %5 个 IMU 样本 · %6")
+        .arg(summary.value("groups").toInteger()).arg(summary.value("data_complete_groups").toInteger())
+        .arg(summary.value("pending_frames").toInteger()).arg(m_latestFrameImu.value("frame").toObject().value("device_frame_seq").toInteger())
+        .arg(m_latestFrameImu.value("sample_count").toInt()).arg(stateText));
+    if(!recordingBusy()||m_finishingRecording)return;
+    m_recordFrameImu.advance(now,force);
+    QByteArray rows;
+    for(const auto &group:m_recordFrameImu.takeGroups())rows+=QJsonDocument(group).toJson(QJsonDocument::Compact)+'\n';
+    if(!rows.isEmpty()&&m_frameImuLog.isOpen()&&m_frameImuLog.write(rows)!=rows.size())
+        m_exposureRecordError=QStringLiteral("视频–IMU 分组文件写入失败");
+}
+void SyncPanel::updateComparison(const SerialSnapshot &serial,const QVector<Protocol::FrameMetadata> &frames,const QVector<QJsonObject> &edges) {
+    const auto camera=m_capture->running()?m_capture->sessionId():0;
+    const auto connection=serial.connected&&!serial.replay?serial.connectionId:0;
+    m_videoFirst.context(camera,connection,serial.clockEpoch,serial.clockEpochStartedNs,m_midpointConfirmed->isChecked(),epoch2000());
+    for(const auto &frame:frames)m_videoFirst.frame(frame);
+    for(const auto &edge:edges)m_videoFirst.edge(edge);
+    m_videoFirst.discardFrameHistoryBefore(serial.lastReceiveNs);
+}
+bool SyncPanel::comparisonCurrent(const SerialSnapshot &serial) const {
+    return m_capture->running()&&serial.connected&&!serial.replay&&m_videoFirst.ready()&&
+        m_videoFirst.matches(m_capture->sessionId(),serial.connectionId,serial.clockEpoch);
+}
+void SyncPanel::updateFrameCounters(const SerialSnapshot &serial,qint64 now) {
+    const bool fixture=m_timestampDisplayCheck;
+    if(!fixture&&now-m_lastFrameCounterNs<100000000LL)return;
+    m_lastFrameCounterNs=now;
+    const auto counters=m_videoFirst.summary();
+    const qint64 parsed=fixture?12:counters.value("video_parsed").toInteger();
+    const qint64 complete=fixture?12:counters.value("video_complete").toInteger();
+    const qint64 bad=parsed-complete;
+    const qint64 strobeFrames=fixture?12:counters.value("strobe_frames").toInteger();
+    const bool ready=fixture||comparisonCurrent(serial);
+    const bool fresh=fixture||captureReceptionCurrent(now,ready,serial.lastReceiveNs,m_capture->lastReceiveNs());
+    const auto set=[&](int index,const QString &value,const QString &caption,const QString &color) {
+        if(index<0||index>2) return;
+        if(m_frameCounterValue[index]->text()!=value) {
+            m_frameCounterValue[index]->setText(value);
+            m_frameCounterValue[index]->setStyleSheet(QStringLiteral("font-size:26px;font-weight:600;color:%1;").arg(color));
+        }
+        if(m_frameCounterCaption[index]->text()!=caption) m_frameCounterCaption[index]->setText(caption);
+    };
+    const auto value=[ready](qint64 count){return QString::number(ready?count:0);};
+    set(0,value(parsed),QStringLiteral("视频解析帧数 · 本段\n含本段坏帧"),ready?"#22303f":"#8a99a8");
+    set(1,value(complete),ready?QStringLiteral("视频完整帧数 · 本段\n坏帧 %1").arg(bad):QStringLiteral("视频完整帧数 · 本段"),
+        ready?(bad>0?"#b35326":"#218769"):"#8a99a8");
+    QString caption=QStringLiteral("闪光灯帧数 · 本段\n等待首帧后开始统计");
+    if(ready) {
+        const auto channels=counters.value("channels").toArray();
+        const auto pa15=channels.at(0).toObject(),pb3=channels.at(1).toObject();
+        const bool sharedUtc=fixture||counters.value("exposure_count_basis")=="shared_device_utc";
+        caption=QStringLiteral("闪光灯帧数 · %1 · %2\nPA15 %3 帧 · PB3 %4 帧")
+            .arg(sharedUtc?QStringLiteral("UTC"):QStringLiteral("到达时间"),
+                fresh?QStringLiteral("与②暂差 %1").arg(strobeFrames-complete):QStringLiteral("数据未更新"))
+            .arg(fixture?12:pa15.value("pairs").toInteger()).arg(fixture?12:pb3.value("pairs").toInteger());
+        if(sharedUtc) m_frameCounterValue[2]->setToolTip(QStringLiteral("首个完整视频帧的曝光周期：PA15 %1，PB3 %2。周期由连续上升、下降及下一上升确认；未到齐前的计数差是暂态。")
+            .arg(fixture||pa15.value("first_video_cycle_confirmed").toBool()?QStringLiteral("已确认"):QStringLiteral("待确认或边沿缺失"),
+                fixture||pb3.value("first_video_cycle_confirmed").toBool()?QStringLiteral("已确认"):QStringLiteral("待确认或边沿缺失")));
+        else m_frameCounterValue[2]->setToolTip(QStringLiteral("当前缺少可比较的首帧 UTC，按本机到达时间统计。"));
+    }
+    else m_frameCounterValue[2]->setToolTip({});
+    set(2,value(strobeFrames),caption,fresh?"#22303f":"#8a99a8");
+}
+void SyncPanel::updateStreamStatistics(const SerialSnapshot &serial,qint64 now) {
+    const bool fixture=m_timestampDisplayCheck;
+    const bool serialScope=serial.connectionId&&!serial.replay;
+    auto camera=serialScope&&!serial.connected?QJsonObject{}:m_capture->health(serialScope);
+    const auto scope=serialScope?QStringLiteral("本次串口连接"):QStringLiteral("本次开流");
+    const auto audit=m_liveCycleAudit.summary();const auto channels=audit.value("channels").toArray();
+    if(fixture)camera={{"received",12},{"valid_samples",12},{"invalid_samples",0},{"unique_sequence_frames",12},
+        {"sequence_span_inferred",12},{"sequence_missing",0},{"duplicates",0},{"backwards_or_resets",0},
+        {"without_sequence",0},{"loss_percent",0.0},{"last_sequence",84}};
+    const bool lossAvailable=camera.value("unique_sequence_frames").toInteger()>1&&camera.value("without_sequence").toInteger()==0&&camera.value("backwards_or_resets").toInteger()==0;
+    const auto frameLoss=lossAvailable?QStringLiteral("%1%（设备帧号推算）").arg(camera.value("loss_percent").toDouble(),0,'f',5):QStringLiteral("未知／样本不足");
+    const bool videoFresh=fixture||(m_capture->running()&&m_capture->lastReceiveNs()>0&&now-m_capture->lastReceiveNs()<=1000000000LL);
+    const auto liveFps=[&](double fps){return fixture?QStringLiteral("60.00"):(videoFresh&&m_rateReady?QString::number(fps,'f',2):QStringLiteral("待统计"));};
+    QStringList counterLines{QStringLiteral("实时视频：电脑接收 %1 fps · 完整视频 %2 fps · 源帧率 %3 fps（设备帧号推算）")
+        .arg(liveFps(m_receiveFps),liveFps(m_validFps),lossAvailable?liveFps(m_sourceFps):QStringLiteral("未知")),
+        QStringLiteral("电脑接收（%1）：%2 帧 · 缺帧 %3 · 丢帧率 %4")
+        .arg(scope).arg(camera.value("received").toInteger()).arg(camera.value("sequence_missing").toInteger()).arg(frameLoss)};
+    const auto deviceChannels=serial.status.value("channels").toArray();
+    const auto latestPeriods=m_liveCycleAudit.latestCompleteCycles();
+    for(int ch=0;ch<2;++ch) {
+        const auto device=ch<deviceChannels.size()?deviceChannels[ch].toObject():QJsonObject();
+        const auto period=latestPeriods[ch].toObject();
+        const bool statusFresh=fixture||(serial.connected&&!serial.replay&&now-serial.status.value("host_mono_ns").toInteger()<=2000000000LL);
+        const bool periodFresh=fixture||(serial.connected&&!serial.replay&&now-period.value("next_rise_host_ns").toInteger()<=
+            qMax(1000000000LL,qint64(period.value("period_us").toDouble()*3000)));
+        double frequency=0;
+        if(statusFresh&&device.value("valid").toBool()&&device.value("frequency_hz").toDouble()>0)
+            frequency=device.value("frequency_hz").toDouble();
+        else if(periodFresh&&period.value("period_us").toDouble()>0)frequency=1e6/period.value("period_us").toDouble();
+        const QString flashFrequency=frequency>0?QString::number(frequency,'f',2):QStringLiteral("待统计");
+        QString deviceFrames=QString::number(serial.exposureFrames[ch]);
+        if(!device.value("cycles").isDouble())deviceFrames+=QStringLiteral("（待状态包）");
+        else if(!statusFresh)deviceFrames+=QStringLiteral("（末次值/超时）");
+        counterLines.append(QStringLiteral("%1：闪光灯频率 %2 Hz（设备周期）· GD32曝光帧数 %3（本次连接）；串口收到 ↑%4 / ↓%5 次（本次连接）")
+            .arg(ch==0?QStringLiteral("PA15"):QStringLiteral("PB3"),flashFrequency,deviceFrames).arg(serial.risingCount[ch]).arg(serial.fallingCount[ch]));
+    }
+    const auto firmware=serial.status.value("diagnostics").toObject();
+    const auto preview=camera.value("preview").toObject();
+    if(!serialScope&&preview.value("decode_errors").toInteger()>0)
+        counterLines.append(QStringLiteral("预览解码拒绝 %1 帧（仅预览采样）· 请导出接收诊断检查异常 JPEG")
+            .arg(preview.value("decode_errors").toInteger()));
+    if(!firmware.isEmpty()) {
+        QStringList causes;for(const auto &value:firmware.value("reset_causes").toArray())causes.append(value.toString());
+        counterLines.append(QStringLiteral("固件 %1 · 启动复位标志 0x%2 (%3) · TX队列 %4 / 峰值%5 B · DMA错误%6 / 停滞%7 / 恢复丢弃%8 B")
+            .arg(firmware.value("firmware_version").toString(),QString::number(firmware.value("reset_flags_raw").toInteger(),16),causes.isEmpty()?QStringLiteral("未置位"):causes.join('/'))
+            .arg(firmware.value("tx_queue_bytes").toInteger()).arg(firmware.value("tx_peak_queue_bytes").toInteger())
+            .arg(firmware.value("dma_errors").toInteger()).arg(firmware.value("dma_stalls").toInteger()).arg(firmware.value("dma_discarded_bytes").toInteger()));
+        counterLines.append(QStringLiteral("采集诊断：PA15/PB3 同电平中断 %1/%2 · IMU运行期覆盖%3 / 初始化期忽略%4 · SPI错误%5 · 主循环最大间隔%6 µs")
+            .arg(firmware.value("same_level_irqs0").toInteger()).arg(firmware.value("same_level_irqs1").toInteger())
+            .arg(serial.status.value("imu_overruns").toInteger()).arg(firmware.value("imu_startup_irqs_ignored").toInteger())
+            .arg(firmware.value("imu_spi_errors").toInteger()).arg(firmware.value("main_loop_max_us").toDouble(),0,'f',3));
+    }
+    m_acquisitionCounters->setText(counterLines.join('\n'));
+    updateFrameCounters(serial,now);
+    m_acquisitionCounters->setToolTip(QStringLiteral("闪光灯Hz来自GD32捕获周期，优先读取固件频率，否则由最新完整周期换算。\n电脑接收统计从串口打开时起算。GD32 的两路曝光帧数分别从本次连接首个状态包起算。\n顶部三项以本段首张完整视频帧为起点，闪光灯优先用共享 UTC 确认该帧对应的曝光周期。视频丢帧率依据设备帧号缺口推算。"));
+    const bool videoLive=fixture||(m_capture->running()&&m_capture->lastReceiveNs()>0&&now-m_capture->lastReceiveNs()<=1000000000LL);
+    const bool serialLive=fixture||(serial.connected&&!serial.replay&&serial.lastReceiveNs>0&&now-serial.lastReceiveNs<=1000000000LL);
+    const auto show=[&](int row,const QString &text,bool warning=false) {
+        m_statistics[row]->setText(text);
+        m_statistics[row]->setStyleSheet(warning?"font-size:12px;color:#b35326;":"font-size:12px;color:#526475;");
+    };
+    const auto number=[](double value){return QString::number(value,'f',2);};
+    const auto rate=[&](double value){return fixture?QStringLiteral("60.00"):(videoLive&&m_rateReady?number(value):QStringLiteral("待统计"));};
+    show(0,QStringLiteral("视频 · PC接收 %1 fps · 完整帧 %2 fps · 源帧率 %3（帧号推算）")
+        .arg(rate(m_receiveFps),rate(m_validFps),camera.value("last_sequence").isDouble()?rate(m_sourceFps):QStringLiteral("未知")));
+    show(1,QStringLiteral("%1 · 接收 %2 / 完整 %3 / 坏帧 %4")
+        .arg(scope).arg(camera.value("received").toInteger()).arg(camera.value("valid_samples").toInteger()).arg(camera.value("invalid_samples").toInteger()),
+        camera.value("invalid_samples").toInteger()>0);
+    const auto missing=camera.value("sequence_missing").toInteger(),duplicates=camera.value("duplicates").toInteger(),resets=camera.value("backwards_or_resets").toInteger();
+    const bool sequenceKnown=camera.value("unique_sequence_frames").toInteger()>1&&camera.value("without_sequence").toInteger()==0&&resets==0;
+    const auto loss=sequenceKnown?QStringLiteral("%1%（推算）").arg(camera.value("loss_percent").toDouble(),0,'f',5):QStringLiteral("未知／样本不足");
+    show(2,QStringLiteral("缺帧 %1 · 丢帧率 %2 · 重复 %3 · 回退/重置 %4 · %5")
+        .arg(missing).arg(loss).arg(duplicates).arg(resets)
+        .arg(!sequenceKnown?QStringLiteral("待核对"):missing?QStringLiteral("检测到帧号缺口"):QStringLiteral("未检测到缺帧")),missing||duplicates||resets);
+    const bool imuArriving=serialLive&&(fixture||now-serial.imu.value("host_mono_ns").toInteger()<=1000000000LL);
+    const bool imuFresh=imuArriving&&(fixture||serial.imu.value("utc_valid").toBool());
+    show(3,QStringLiteral("IMU · %1 Hz · 收到 %2 · 缺包 %3 · 丢包率 %4 · 重复 %5")
+        .arg(imuArriving?number(m_imuRate):QStringLiteral("待统计")).arg(serial.imuCount).arg(serial.imuGaps)
+        .arg(serial.imuCount>serial.imuDuplicates?QStringLiteral("%1%").arg(serial.imuLossPercent(),0,'f',5):QStringLiteral("未知"))
+        .arg(serial.imuDuplicates),serial.imuGaps||serial.imuDuplicates);
+    const auto complete=m_liveCycleAudit.latestCompleteCycles();
+    QStringList correspondence;bool cycleWarning=false;
+    for(int ch=0;ch<2;++ch) {
+        const auto c=channels[ch].toObject(),last=complete[ch].toObject();
+        const auto stale=qMax(1000000000LL,qint64(last.value("period_us").toDouble()*3000));
+        const bool ready=serialLive&&(fixture||(!last.isEmpty()&&now-last.value("next_rise_host_ns").toInteger()<=stale));
+        const auto pin=ch==0?QStringLiteral("PA15"):QStringLiteral("PB3");
+        show(4+ch,QStringLiteral("%1 · %2 Hz · 完整周期 %3 · ↑%4 / ↓%5 · 异常沿 %6")
+            .arg(pin,ready?(fixture?QStringLiteral("60.00"):number(m_cycleFps[ch])):QStringLiteral("待统计"))
+            .arg(c.value("complete_cycles").toInteger()).arg(c.value("rising_edges").toInteger()).arg(c.value("falling_edges").toInteger())
+            .arg(c.value("invalid_edge_transitions").toInteger()),c.value("invalid_edge_transitions").toInteger()>0);
+        correspondence.append(QStringLiteral("%1 一帧%2 / 无帧%3 / 多帧%4 / 坏帧%5 / 待核%6")
+            .arg(pin).arg(c.value("one_frame_cycles").toInteger()).arg(c.value("no_frame_cycles").toInteger())
+            .arg(c.value("multiple_frame_cycles").toInteger()).arg(c.value("bad_video_cycles").toInteger())
+            .arg(c.value("pending_cycles").toInteger()+c.value("unverified_cycles").toInteger()));
+        cycleWarning=cycleWarning||c.value("no_frame_cycles").toInteger()||c.value("multiple_frame_cycles").toInteger()||c.value("bad_video_cycles").toInteger();
+    }
+    show(6,QStringLiteral("周期核对（延后2秒结算） · ")+correspondence.join(QStringLiteral("；")),cycleWarning);
+    const auto shared=m_liveCycleAudit.latestSharedFrame(),pa=shared.value("pa15").toObject(),pb=shared.value("pb3").toObject();
+    const auto frameUtc=pa.value("raw_frame_unix_us").toInteger();
+    const bool pairReady=!pa.isEmpty()&&videoLive&&serialLive&&(fixture||
+        (pa.value("capture_session").toInteger()==qint64(m_capture->sessionId())&&
+         pa.value("serial_connection_id").toInteger()==qint64(serial.connectionId)&&
+         pa.value("serial_epoch").toInteger()==serial.imu.value("epoch").toInteger()&&
+         now-pa.value("frame_host_ns").toInteger()<=3500000000LL));
+    if(pairReady) {
+        auto imu=fixture?m_timestampCheckImu:m_serial.imuNearestUtc(frameUtc,serial.connectionId,quint32(pa.value("serial_epoch").toInteger()));
+        if(fixture)imu["delta_us"]=imu.value("utc_unix_us").toInteger()-frameUtc;
+        m_statisticsPair={{"pa15",pa},{"pb3",pb},{"nearest_imu",imu},
+            {"delta_definition","video-minus-midpoint and IMU-minus-video; original UTC; no offset compensation"},
+            {"physical_exposure_alignment_verified",false}};
+        const auto signedNumber=[](double value){return (value>0?QStringLiteral("+"):QString())+QString::number(value,'f',3);};
+        const auto imuText=imu.isEmpty()?QStringLiteral("待配对"):QStringLiteral("IMU #%1 − 视频 %2 µs")
+            .arg(imu.value("seq").toInt()).arg(signedNumber(imu.value("delta_us").toDouble()));
+        show(7,QStringLiteral("最近已配对帧 #%1 · 视频 − PA15中点 %2 µs / PB3中点 %3 µs；%4")
+            .arg(pa.value("first_frame_seq").toInteger()).arg(signedNumber(pa.value("frame_minus_midpoint_us").toDouble()),
+                signedNumber(pb.value("frame_minus_midpoint_us").toDouble()),imuText));
+        m_statistics[7]->setToolTip(QStringLiteral("按原始视频UTC落入[上升,下次上升)配对，要求两路对应同一PC帧；最近IMU须在±2ms内且有两侧有效样本。\n视频UTC：%1\nPA15周期 #%2 中点：%3\nPB3周期 #%4 中点：%5\nIMU UTC：%6\n原始时间差，未消除固定偏移；不据此自动判定曝光同步。")
+            .arg(Protocol::utcText(frameUtc)).arg(pa.value("cycle_index").toInteger()).arg(pa.value("midpoint_utc").toString())
+            .arg(pb.value("cycle_index").toInteger()).arg(pb.value("midpoint_utc").toString())
+            .arg(imu.isEmpty()?QStringLiteral("待配对"):Protocol::utcText(imu.value("utc_unix_us").toInteger())));
+    } else {m_statisticsPair={};show(7,QStringLiteral("同帧时间差 · 待配对（完整周期、有效UTC、同次连接）"));m_statistics[7]->setToolTip({});}
+    const auto recording=m_capture->recorder().state();
+    show(8,recordingBusy()?QStringLiteral("本段文本采集 · 写入 %1 帧时间戳 · 积压 %2 MiB · 丢弃 %3%4")
+        .arg(recording.written).arg(recording.queuedBytes/1048576.0,0,'f',1).arg(recording.dropped)
+        .arg(recording.error.isEmpty()?QString():QStringLiteral(" · ")+recording.error):QStringLiteral("录制 · 未开始"),recordingBusy()&&(recording.dropped||!recording.error.isEmpty()));
+    const auto age=[&](qint64 ns){return ns>0?QStringLiteral("%1 ms").arg(qMax(0LL,now-ns)/1e6,0,'f',0):QStringLiteral("未知");};
+    const bool videoUtc=fixture||(m_latestTimestampFrame.available&&m_latestTimestampFrame.value.captureSession==m_capture->sessionId()&&
+        now-m_latestTimestampFrame.value.receivedNs<=1000000000LL);
+    bool flashUtc=true;
+    for(const auto &value:complete) {
+        const auto cycle=value.toObject();
+        flashUtc=flashUtc&&!cycle.isEmpty()&&(fixture||now-cycle.value("next_rise_host_ns").toInteger()<=
+            qMax(1000000000LL,qint64(cycle.value("period_us").toDouble()*3000)));
+    }
+    const bool queueError=audit.value("queue_drops").toInteger()||audit.value("row_drops").toInteger()||
+        camera.value("metadata_queue_dropped").toInteger()||serial.exposureEdgesDropped||serial.driverOverruns||serial.badCrc;
+    show(9,fixture?QStringLiteral("合成数据界面检查 · 非硬件测试"):
+        QStringLiteral("状态 · 视频%1 / 串口%2 · UTC%3 · CRC %4 · 队列%5")
+        .arg(videoLive?age(m_capture->lastReceiveNs()):QStringLiteral("未连接/超时"),serialLive?age(serial.lastReceiveNs):QStringLiteral("未连接/超时"))
+        .arg(videoUtc&&imuFresh&&flashUtc?QStringLiteral("有效（原始标记）"):QStringLiteral("待核对"))
+        .arg(serial.badCrc).arg(queueError?QStringLiteral("有异常"):QStringLiteral("未检测到溢出")),queueError||!videoLive||!serialLive);
+    m_statistics[9]->setToolTip(QStringLiteral("统计独立于绘图。串口重连后开始新的视频、IMU和周期核对统计。\nMCU时间源：%1。\n队列丢弃 核对%2 / 视频元数据%3 / 串口边沿%4；驱动溢出%5。")
+        .arg(serial.imu.value("simulated").toBool()?QStringLiteral("模拟UTC"):QStringLiteral("外部/未声明"))
+        .arg(audit.value("queue_drops").toInteger()+audit.value("row_drops").toInteger()).arg(camera.value("metadata_queue_dropped").toInteger())
+        .arg(serial.exposureEdgesDropped).arg(serial.driverOverruns));
+}
+void SyncPanel::updateHealth(const SerialSnapshot &serial,qint64 now) {
+    const auto cameraCounters=m_capture->health(),audit=m_liveCycleAudit.summary();
+    const auto channels=audit.value("channels").toArray();
+    const qint64 interval=now-m_healthLastNs;
+    if(m_healthLastNs&&interval<1000000000LL) return;
+    const auto rate=[&](const QString &key) {
+        const auto n=cameraCounters.value(key).toInteger(),p=m_healthPrevious.value(key).toInteger();
+        return m_healthLastNs&&n>=p&&cameraCounters.value("capture_session")==m_healthPrevious.value("capture_session")?(n-p)*1e9/interval:0.0;
+    };
+    m_receiveFps=rate("received"); m_validFps=rate("valid_samples"); m_sourceFps=rate("sequence_span_inferred");
+    m_rateReady=m_healthLastNs&&cameraCounters.value("capture_session")==m_healthPrevious.value("capture_session");
+    for(int ch=0;ch<2;++ch) {
+        const auto n=quint64(channels[ch].toObject().value("complete_cycles").toInteger());
+        m_cycleFps[ch]=m_healthLastNs&&n>=m_previousCycles[ch]?(n-m_previousCycles[ch])*1e9/interval:0;
+        m_previousCycles[ch]=n;
+    }
+    m_healthLastNs=now;m_healthPrevious=cameraCounters;
+    if(!m_timestampDisplayCheck)updateStreamStatistics(serial,now);
+    const bool serialScope=serial.connectionId&&!serial.replay;
+    const auto camera=serialScope?(serial.connected?m_capture->health(true):QJsonObject{}):cameraCounters;
+    QString text=QStringLiteral("IMU %1 Hz · 累计 %2 · 序号缺失 %3 · 丢包率 %4%（缺失÷期望包数） · CRC %5 · MCU DRDY覆盖 %6 / UART忙 %7\n")
+        .arg(m_imuRate,0,'f',1).arg(serial.imuCount).arg(serial.imuGaps).arg(serial.imuLossPercent(),0,'f',5)
+        .arg(serial.badCrc).arg(serial.status.value("imu_overruns").toInteger()).arg(serial.status.value("imu_tx_busy").toInteger());
+    text+=QStringLiteral("视频（%1）：设备帧号 #%2 · 帧号推算 %3 fps / %4帧 · PC接收 %5 fps / %6帧 · 结构完整JPEG %7 fps / %8帧 · 坏帧 %9 · 帧号缺失 %10 / 重复 %11 / 回退 %12\n")
+        .arg(serialScope?QStringLiteral("本次串口连接"):QStringLiteral("本次开流"))
+        .arg(camera.value("last_sequence").isDouble()?QString::number(camera.value("last_sequence").toInteger()):QStringLiteral("未提供"))
+        .arg(m_sourceFps,0,'f',2).arg(camera.value("sequence_span_inferred").toInteger()).arg(m_receiveFps,0,'f',2)
+        .arg(camera.value("received").toInteger()).arg(m_validFps,0,'f',2).arg(camera.value("valid_samples").toInteger())
+        .arg(camera.value("invalid_samples").toInteger()).arg(camera.value("sequence_missing").toInteger())
+        .arg(camera.value("duplicates").toInteger()).arg(camera.value("backwards_or_resets").toInteger());
+    text+=QStringLiteral("CH340 本次连接：PA15 ↑%1 ↓%2；PB3 ↑%3 ↓%4\n")
+        .arg(serial.risingCount[0]).arg(serial.fallingCount[0]).arg(serial.risingCount[1]).arg(serial.fallingCount[1]);
+    for(int ch=0;ch<2;++ch) {
+        const auto c=channels[ch].toObject(),r=c.value("latest").toObject();
+        text+=QStringLiteral("%1 核对本段 %2周期/s · 完整 %3 · ↑%4 / ↓%5 · 1帧周期 %6 / 无帧 %7 / 多帧 %8 / 坏帧 %9 / 异常沿 %10\n")
+            .arg(ch==0?QStringLiteral("PA15/STROBE2"):QStringLiteral("PB3/STROBE1")).arg(m_cycleFps[ch],0,'f',2)
+            .arg(c.value("complete_cycles").toInteger()).arg(c.value("rising_edges").toInteger()).arg(c.value("falling_edges").toInteger())
+            .arg(c.value("one_frame_cycles").toInteger()).arg(c.value("no_frame_cycles").toInteger()).arg(c.value("multiple_frame_cycles").toInteger())
+            .arg(c.value("bad_video_cycles").toInteger()).arg(c.value("invalid_edge_transitions").toInteger());
+        if(!r.isEmpty()) text+=QStringLiteral("  核对周期 #%1：↑%2 · ↓%3 · 中点 %4 · 视频#%5（PC#%6） · %7\n")
+            .arg(r.value("cycle_index").toInteger()).arg(r.value("rise_utc").toString(),r.value("fall_utc").toString(),r.value("midpoint_utc").toString())
+            .arg(r.value("first_frame_seq").isNull()?QStringLiteral("—"):QString::number(r.value("first_frame_seq").toInteger()))
+            .arg(r.value("first_receive_index").isNull()?QStringLiteral("—"):QString::number(r.value("first_receive_index").toInteger())).arg(r.value("state").toString());
+    }
+    text+=QStringLiteral("同源时钟条件下按原始帧UTC落入[上升,下一上升)核对，等待2s迟到数据；录制开始时重置核对本段。帧号推算非相机端独立发送计数。绘图保留31s。队列丢弃：核对 %1 / 帧头 %2 / 边沿 %3")
+        .arg(audit.value("queue_drops").toInteger()).arg(m_capture->metadataDrops()).arg(serial.exposureEdgesDropped);
+    if(!serial.connected||!m_capture->running())text+=QStringLiteral(" · 设备未全部连接，当前为末次数据");
+    else if(now-serial.lastReceiveNs>1000000000LL||now-m_capture->lastReceiveNs()>1000000000LL)text+=QStringLiteral(" · 数据已超过1秒未更新");
+    m_healthDetails->setText(text);
+    QString compact=QStringLiteral("视频 %1 fps · 接收 %2 帧 · 设备帧号 #%3    |    PA15 %4 Hz · PB3 %5 Hz")
+        .arg(m_receiveFps,0,'f',2).arg(camera.value("received").toInteger())
+        .arg(camera.value("last_sequence").isDouble()?QString::number(camera.value("last_sequence").toInteger()):QStringLiteral("—"))
+        .arg(m_cycleFps[0],0,'f',2).arg(m_cycleFps[1],0,'f',2);
+    if(!serial.connected||!m_capture->running()) compact+=QStringLiteral("（设备未全部连接 / 末次数据）");
+    else if(now-serial.lastReceiveNs>1000000000LL||now-m_capture->lastReceiveNs()>1000000000LL)compact+=QStringLiteral("（超过1秒无新数据）");
+    m_healthInfo->setText(compact);
+    if(recordingBusy()&&!m_finishingRecording&&m_healthLog.isOpen()&&now-m_healthLogNs>=1000000000LL) {
+        m_healthLogNs=now;
+        QJsonObject row{{"host_mono_ns",now},{"capture",cameraCounters},{"cycle_validation",audit},{"pc_receive_fps",m_receiveFps},
+            {"paired_timing",m_statisticsPair},{"video_first_comparison",m_videoFirst.summary()},
+            {"source_sequence_fps_inferred",m_sourceFps},{"valid_jpeg_fps",m_validFps},{"imu_hz",m_imuRate},
+            {"imu_received_connection_total",qint64(serial.imuCount)},{"imu_missing_connection_total",qint64(serial.imuGaps)},
+            {"imu_loss_percent_connection_total",serial.imuLossPercent()},{"serial_crc_errors",qint64(serial.badCrc)},
+            {"pa15_received_rising_connection_total",qint64(serial.risingCount[0])},{"pa15_received_falling_connection_total",qint64(serial.fallingCount[0])},
+            {"pb3_received_rising_connection_total",qint64(serial.risingCount[1])},{"pb3_received_falling_connection_total",qint64(serial.fallingCount[1])},
+            {"firmware_status",serial.status},{"video_recorder",m_capture->recorder().state().json()}};
+        const auto bytes=QJsonDocument(row).toJson(QJsonDocument::Compact)+'\n';
+        if(m_healthLog.write(bytes)!=bytes.size())m_exposureRecordError=QStringLiteral("链路逐秒统计写入失败");
+        observeCaptureIssues(serial,now);
+    }
+}
+void SyncPanel::observeCaptureIssues(const SerialSnapshot &serial,qint64 nowNs,const QJsonArray &pairIssues) {
+    QJsonArray events=serial.receiveFaults;
+    for(const auto &e:serial.driverFaults) {auto item=e.toObject();item["kind"]="driver_error";events.append(item);}
+    for(const auto &e:pairIssues)events.append(e);
+    m_issueLog.observe(nowNs,issueCounters(serial),events,captureReceptionCurrent(nowNs,
+        serial.connected&&!serial.replay&&m_capture->running(),serial.lastReceiveNs,m_capture->lastReceiveNs()));
+}
+QJsonObject SyncPanel::issueCounters(const SerialSnapshot &serial) const {
+    auto counters=verificationTransport(serial);const auto camera=m_capture->health();
+    counters["video_sequence_missing"]=camera.value("sequence_missing");
+    counters["video_invalid_samples"]=camera.value("invalid_samples");
+    counters["preview_decode_errors"]=camera.value("preview").toObject().value("decode_errors");
+    counters["serial_epoch"]=qint64(serial.clockEpoch);
+    return counters;
 }
 QWidget *SyncPanel::createImuOverview(QWidget *parent) {
     if(m_overview)return m_overview;
@@ -706,8 +1512,9 @@ void SyncPanel::updateImuOverview(const SerialSnapshot &serial,qint64 now) {
         m_overviewText->setText(QStringLiteral("%1 · #%2 · %3 °C\n加速度 g：%4\n角速度 °/s：%5\nUTC：%6\n%7 · 累计 %8 条")
             .arg(state).arg(imu.value("seq").toInt()).arg(imu.value("temperature_c").toDouble(),0,'f',1)
             .arg(axes(imu.value("accel_g").toArray()),axes(imu.value("gyro_dps").toArray()),utc(imu))
-            .arg(imu.value("simulated").toBool()?QStringLiteral("模拟 UTC"):QStringLiteral("设备 UTC")).arg(serial.imuCount));
-    }
+            .arg(imu.value("simulated").toBool()?QStringLiteral("模拟 UTC"):QStringLiteral("设备 UTC")).arg(serial.imuCount)+
+            QStringLiteral("\n丢包率 %1% · 缺失 %2 · 重复 %3").arg(serial.imuLossPercent(),0,'f',5).arg(serial.imuGaps).arg(serial.imuDuplicates));
+    } else m_overviewText->setText(QStringLiteral("等待 IMU 数据 · 本次串口连接累计 0 条"));
     for(auto *plot:{m_overviewAccel,m_overviewGyro})if(plot->isVisible())plot->update();
 }
 QJsonObject SyncPanel::imuOverviewInfo() const {
@@ -727,9 +1534,8 @@ qint64 SyncPanel::recordingElapsedMs() const {
 }
 bool SyncPanel::canRecord() const {
     const auto serial=m_serial.snapshot();const auto now=Protocol::monotonicNs();
-    return !recordingBusy()&&!m_capture->recorder().state().active&&m_capture->running()&&m_capture->count()>0&&
-        serial.connected&&!serial.replay&&serial.imuCount>0&&serial.lastReceiveNs>0&&
-        now-serial.lastReceiveNs<1000000000LL&&now-m_capture->lastReceiveNs()<1000000000LL;
+    return !recordingBusy()&&!m_capture->recorder().state().active&&serial.imuCount>0&&
+        captureReceptionCurrent(now,comparisonCurrent(serial),serial.lastReceiveNs,m_capture->lastReceiveNs());
 }
 void SyncPanel::toggleRecording() {
     if(recordingBusy()) {stopRecording();return;}
@@ -744,11 +1550,11 @@ void SyncPanel::toggleRecording() {
     const auto serial=m_serial.snapshot();
     QStorageInfo storage(parent);
     const qint64 freeBytes=storage.isValid()?storage.bytesAvailable():-1;
-    if(freeBytes>=0&&freeBytes<8LL*1024*1024*1024) {
-        emit message(QStringLiteral("录制目录剩余空间不足 8 GiB（当前 %1 GiB），请更换保存位置").arg(freeBytes/1073741824.0,0,'f',1));return;
+    if(freeBytes>=0&&freeBytes<512LL*1024*1024) {
+        emit message(QStringLiteral("文本采集目录剩余空间不足 512 MiB（当前 %1 MiB），请更换保存位置").arg(freeBytes/1048576.0,0,'f',1));return;
     }
     const auto nowStamp=QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));
-    const QString name="WIT_Sync_"+QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz")+'_'+QUuid::createUuid().toString(QUuid::WithoutBraces).left(6);
+    const QString name="WIT_Text_"+QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss_zzz")+'_'+QUuid::createUuid().toString(QUuid::WithoutBraces).left(6);
     const QString path=QDir(parent).filePath(name);
     const QString deviceFolder=QStringLiteral("StereoCam_%1_%2").arg(deviceFolderTag(camera),nowStamp);
     const QString devicePath=QDir(path).filePath(deviceFolder);
@@ -757,51 +1563,79 @@ void SyncPanel::toggleRecording() {
     m_midpointCsv.setFileName(QDir(devicePath).filePath("exposure_midpoints.csv"));
     m_exposureLog.setFileName(QDir(devicePath).filePath("exposure_comparisons.jsonl"));
     m_discontinuityLog.setFileName(QDir(devicePath).filePath("timeline_discontinuities.csv"));
-    if(!m_discontinuityLog.open(QIODevice::WriteOnly)) {m_discontinuityLog.close();m_midpointCsv.close();m_exposureLog.close();m_discontinuityLog.close();emit message(QStringLiteral("时间跳变日志无法创建"));return;}
+    m_cycleLog.setFileName(QDir(devicePath).filePath("cycle_validation.jsonl"));
+    m_healthLog.setFileName(QDir(devicePath).filePath("stream_health.jsonl"));
+    m_receivedLog.setFileName(QDir(devicePath).filePath("received_camera_frames.jsonl"));
+    m_frameImuLog.setFileName(QDir(devicePath).filePath("frame_imu.jsonl"));
+    if(!m_discontinuityLog.open(QIODevice::WriteOnly)) {m_discontinuityLog.close();m_cycleLog.close();m_healthLog.close();m_receivedLog.close();m_frameImuLog.close();m_midpointCsv.close();m_exposureLog.close();m_discontinuityLog.close();m_cycleLog.close();m_healthLog.close();m_receivedLog.close();m_frameImuLog.close();emit message(QStringLiteral("时间跳变日志无法创建"));return;}
     m_discontinuityLog.write("host_mono_ns,local_receive_index,frame_seq,from_utc,to_utc,delta_us,action\n");
-    if(!m_midpointCsv.open(QIODevice::WriteOnly)||!m_exposureLog.open(QIODevice::WriteOnly)) {
-        m_midpointCsv.close();m_exposureLog.close();m_discontinuityLog.close();emit message(QStringLiteral("曝光记录文件无法创建"));return;
+    if(!m_midpointCsv.open(QIODevice::WriteOnly)||!m_exposureLog.open(QIODevice::WriteOnly)||
+       !m_cycleLog.open(QIODevice::WriteOnly)||!m_healthLog.open(QIODevice::WriteOnly)||!m_receivedLog.open(QIODevice::WriteOnly)||
+       !m_frameImuLog.open(QIODevice::WriteOnly)) {
+        m_midpointCsv.close();m_exposureLog.close();m_discontinuityLog.close();m_cycleLog.close();m_healthLog.close();m_receivedLog.close();m_frameImuLog.close();emit message(QStringLiteral("曝光记录文件无法创建"));return;
     }
     const auto heading=midpointFields.join(',').toUtf8()+'\n';
-    if(m_midpointCsv.write(heading)!=heading.size()){m_midpointCsv.close();m_exposureLog.close();m_discontinuityLog.close();emit message(QStringLiteral("中点CSV初始化失败"));return;}
+    if(m_midpointCsv.write(heading)!=heading.size()){m_midpointCsv.close();m_exposureLog.close();m_discontinuityLog.close();m_cycleLog.close();m_healthLog.close();m_receivedLog.close();m_frameImuLog.close();emit message(QStringLiteral("中点CSV初始化失败"));return;}
     const auto calibrationSnapshot=m_calibration.summary();
     bool calibrationAutostart=true;
     for(const auto &value:calibrationSnapshot.value("channels").toArray()) {
         const auto channelState=value.toObject().value("state").toString();
         if(channelState==QStringLiteral("collecting")||channelState==QStringLiteral("ready")) calibrationAutostart=false;
     }
-    const auto startNs=Protocol::monotonicNs();
     VideoRecorder::Options options;options.directory=devicePath;options.size={format.value("width").toInt(),format.value("height").toInt()};
-    options.nominalFps=format.value("target_fps").toDouble(60);options.epoch2000=epoch2000();options.startNs=startNs;
-    QJsonArray deviceFiles{"video_*.avi","video_summary.json","video_frames.csv","camera_frames.csv","camera_headers.jsonl",
-        "fps_per_second.csv","imu.csv","pwm_edges.csv","status.jsonl","raw.bin","exposure_midpoints.csv",
-        "exposure_comparisons.jsonl","timeline_discontinuities.csv"};
+    options.nominalFps=format.value("target_fps").toDouble(60);options.epoch2000=epoch2000();
+    options.recordVideo=false;
+    const auto comparison=m_videoFirst.summary();
+    const auto captureSession=quint64(comparison.value("capture_session").toInteger());
+    qint64 startNs=0;
+    QString error;
+    const auto closeLogs=[this] {
+        for(auto *file:{&m_midpointCsv,&m_exposureLog,&m_discontinuityLog,&m_cycleLog,&m_healthLog,&m_receivedLog,&m_frameImuLog})file->close();
+    };
+    if(!comparisonCurrent(serial)||!m_serial.startTextRecording(devicePath,serial.connectionId,serial.clockEpoch,[&]{
+        startNs=m_capture->startTextRecording(options,captureSession,&error);
+        return startNs;
+    })) {
+        closeLogs();emit message(error.isEmpty()?QStringLiteral("设备会话已变化，请等待本段首帧和 IMU 后重试"):error);return;
+    }
+    const auto abortStart=[&] {m_serial.stopTextRecording([this]{return m_capture->stopTextRecording();});closeLogs();};
+    QJsonArray deviceFiles{"camera_summary.json","video_frames.csv","camera_frames.csv","camera_headers.jsonl",
+        "fps_per_second.csv","imu.csv","pwm_edges.csv","status.jsonl","异常记录.md","events.jsonl","exposure_midpoints.csv",
+        "exposure_comparisons.jsonl","timeline_discontinuities.csv","cycle_validation.jsonl","stream_health.jsonl","received_camera_frames.jsonl","frame_imu.jsonl"};
     QJsonObject device{{"role","head_stereo"},{"name",camera.value("device_name").toString()},
         {"device_id",camera.value("device_id").toString()},{"folder",deviceFolder},
         {"video_format",format},{"files",deviceFiles}};
-    QJsonObject session{{"application_version","0.8.4"},{"started_host_mono_ns",startNs},{"camera_context_at_start",camera},
+    QJsonObject session{{"application_version",QCoreApplication::applicationVersion()},{"started_host_mono_ns",startNs},
+        {"save_start_host_mono_ns",startNs},{"video_first_comparison_at_save_start",comparison},{"camera_context_at_start",camera},
         {"session_directory",path},{"device_directory",devicePath},
         {"layout","session root: session.json / summary.json; each device writes its own subfolder (EGOViewer recordings style)"},
         {"devices",QJsonArray{device}},{"disk_free_bytes_at_start",QString::number(freeBytes)},
         {"serial_port",serial.port},{"serial_baud",serial.baud},{"serial_connected",serial.connected},{"serial_replay",false},
         {"serial_connection_id",qint64(serial.connectionId)},{"pps_epoch",epoch2000()?"2000":"unix"},
         {"exposure_and_clock_confirmed",m_midpointConfirmed->isChecked()},{"midpoint_calibration",m_calibration.summary()},
+        {"cycle_validation_method","original frame UTC in [rise,next-rise); 2s arrival grace; counts are conditional on shared clock, not proof of physical image association"},
         {"midpoint_calibration_autostart",calibrationAutostart},{"midpoint_calibration_target_samples",m_midpointSamples->value()},
         {"midpoint_calibration_max_p95_minus_p05_us",m_midpointSpread->value()},
         {"clock_alignment_verified",m_midpointConfirmed->isChecked()},{"frame_timestamp_event_confirmed",false},
-        {"video_format","AVI MJPG passthrough; automatic 1 GiB segments"},{"video_frame_index_base",0},
-        {"timestamp_authority","video_frames.csv / camera_headers.jsonl; AVI playback rate is not sample UTC"},
+        {"recording_mode","text_only"},{"video_recording_enabled",false},{"raw_binary_recording_enabled",false},
+        {"computer",QJsonObject{{"host_name",QSysInfo::machineHostName()},{"os",QSysInfo::prettyProductName()},
+            {"architecture",QSysInfo::currentCpuArchitecture()},{"qt_version",qVersion()}}},
+        {"timestamp_authority","video_frames.csv / camera_headers.jsonl; original frame UTC; no image payload saved"},
+        {"frame_imu_method","All original 1600Hz IMU records in (previous video UTC,current video UTC]; wait for IMU watermark; first frame is boundary; missing data explicit"},
         {"imu_units","acceleration g; angular velocity deg/s; timestamps integer microseconds"},
         {"note","Shared host start/stop boundaries; serial arrival times describe read batches, not hardware trigger simultaneity"}};
     QSaveFile file(QDir(path).filePath("session.json"));const auto bytes=QJsonDocument(session).toJson();
     if(!file.open(QIODevice::WriteOnly)||file.write(bytes)!=bytes.size()||!file.commit()) {
-        m_midpointCsv.close();m_exposureLog.close();m_discontinuityLog.close();emit message(QStringLiteral("录制会话文件初始化失败"));return;
+        abortStart();emit message(QStringLiteral("录制会话文件初始化失败"));return;
     }
-    QString error;if(!m_capture->recorder().start(options,&error)) {
-        m_midpointCsv.close();m_exposureLog.close();m_discontinuityLog.close();emit message(error);return;
-    }
-    resetExposure();m_exposureRecordError.clear();m_serial.takeExposureEdges();m_capture->takeMetadata();
+    resetExposure();m_cycleAudit.beginRecordingWindow(startNs,captureSession,serial.clockEpoch,m_liveCycleAudit);m_exposureRecordError.clear();
     m_deviceClockLastUs=0;m_deviceClockSession=0;m_deviceTimeJumps=0;m_calibrationAutoRestarts=0;m_calibrationRewarmNs=0;
+    if(!m_issueLog.start(devicePath,startNs,session,issueCounters(serial))) {
+        abortStart();m_exposureRecordError=m_issueLog.error();
+        emit message(m_exposureRecordError);return;
+    }
+    // Keep queued samples: the next poll filters them by the shared boundary.
+    m_healthAtStart=m_capture->health(); m_healthLogNs=0;m_healthLastNs=0;m_previousCycles={};
     m_diskCheckNs=Protocol::monotonicNs();keepAwake(true);
     if(calibrationAutostart) {
         m_calibrationWanted=true;
@@ -810,25 +1644,64 @@ void SyncPanel::toggleRecording() {
             .arg(m_midpointSamples->value()).arg(m_midpointSpread->value(),0,'f',1));
     }
     m_recordDirectory=path;m_recordStartNs=startNs;m_recordEndNs=0;m_finishingRecording=false;m_recordStopReason.clear();m_recordSummary={};
-    m_recordConnection=serial.connectionId;m_recordMetadataDrops=m_capture->metadataDrops();m_recordInvalidFrames=m_capture->invalidFrames();m_reportedError.clear();
-    m_epoch->setEnabled(false);m_serial.setRecordingPath(devicePath,startNs);m_record->setText(QStringLiteral("停止录制"));m_recordInfo->setText(path);
-    emit recordingChanged(true,false,QStringLiteral("正在录制：")+path);emit message(QStringLiteral("视频、完整 IMU 与时间戳录制已开始：")+path);
+    m_recordFrameImu=FrameImuSync();
+    m_recordFrameImu.context(serial.connectionId,serial.clockEpoch,captureSession);
+    m_recordFrameImu.setClockConfirmed(m_midpointConfirmed->isChecked());
+    m_recordConnection=serial.connectionId;m_recordCameraSession=captureSession;
+    m_recordMetadataDrops=m_capture->metadataDrops();m_recordInvalidFrames=m_capture->invalidFrames();m_reportedError.clear();
+    m_epoch->setEnabled(false);m_record->setText(QStringLiteral("停止文本采集"));m_recordInfo->setText(path);
+    emit recordingChanged(true,false,QStringLiteral("正在采集文本：")+path);emit message(QStringLiteral("文本采集已开始：IMU、曝光边沿、帧时间戳与异常文档，不保存视频：")+path);
 }
 void SyncPanel::stopRecording(const QString &reason) {
     if(!recordingBusy()||m_finishingRecording)return;
-    m_recordEndNs=Protocol::monotonicNs();m_recordStopReason=reason;
-    m_capture->recorder().stop(m_recordEndNs);m_serial.setRecordingPath({},m_recordEndNs);
-    for(const auto &edge:m_serial.takeExposureEdges()) if(edge.value("receive_source")=="serial_live") {
-        m_calibration.observeSerialEpoch(quint32(edge.value("epoch").toInteger()));m_exposure.edge(edge);
+    m_recordEndNs=m_serial.stopTextRecording([this]{return m_capture->stopTextRecording();});m_recordStopReason=reason;
+    const auto serialBatch=m_serial.takeSyncBatch();
+    const auto &endingSerial=serialBatch.snapshot;
+    const auto &edges=serialBatch.edges;
+    const auto frames=m_capture->takeMetadata();
+    if(!m_timestampDisplayCheck)updateComparison(endingSerial,frames,edges);
+    observeCaptureIssues(endingSerial,m_recordEndNs,m_videoFirst.takeIssues());
+    for(const auto &imu:serialBatch.imus) {
+        if(imu.value("receive_source")!="serial_live")continue;
+        m_frameImu.imu(imu);
+        const auto ns=imu.value("host_mono_ns").toInteger();
+        if(ns>=m_recordStartNs&&ns<=m_recordEndNs)m_recordFrameImu.imu(imu);
     }
-    for(const auto &frame:m_capture->takeMetadata()){m_calibration.observeFrame(frame,epoch2000());m_exposure.frame(frame,epoch2000());}
-    m_exposure.advance(m_recordEndNs,true);collectExposureResults();m_recordSummary=m_exposure.summary();
+    for(const auto &edge:edges) if(edge.value("receive_source")=="serial_live") {
+        const auto host=edge.value("host_mono_ns").toInteger();
+        if(host>=m_recordStartNs&&host<=m_recordEndNs) {
+            m_calibration.observeSerialEpoch(quint32(edge.value("epoch").toInteger()));m_exposure.edge(edge);m_cycleAudit.edge(edge);
+        }
+    }
+    for(const auto &frame:frames){
+        m_frameImu.frame(frame,epoch2000());
+        if(frame.receivedNs<=m_recordEndNs)m_cycleAudit.frame(frame,epoch2000());
+        if(frame.receivedNs>=m_recordStartNs&&frame.receivedNs<=m_recordEndNs) {
+            m_recordFrameImu.frame(frame,epoch2000());m_calibration.observeFrame(frame,epoch2000());
+            m_exposure.frame(frame,epoch2000());
+            if(m_receivedLog.isOpen()) {
+                const auto row=QJsonDocument(frame.json(epoch2000())).toJson(QJsonDocument::Compact)+'\n';
+                if(m_receivedLog.write(row)!=row.size())m_exposureRecordError=QStringLiteral("接收帧日志写入失败");
+            }
+        }
+    }
+    m_cycleAudit.advance(m_recordEndNs,true);collectCycleResults();
+    collectFrameImu(m_recordEndNs,true);
+    m_exposure.advance(m_recordEndNs,true);collectExposureResults();
+    for(auto *file:{&m_midpointCsv,&m_exposureLog,&m_discontinuityLog,&m_cycleLog,&m_healthLog,&m_receivedLog,&m_frameImuLog})
+        if(file->isOpen()&&!file->flush())m_exposureRecordError=QStringLiteral("记录文件刷新失败：")+file->fileName()+" "+file->errorString();
+    m_recordSummary=m_exposure.summary();
+    m_recordSummary["cycle_validation"]=m_cycleAudit.summary();
+    m_recordSummary["frame_imu"]=m_recordFrameImu.summary();
+    m_recordSummary["capture_health_at_start"]=m_healthAtStart;
+    m_recordSummary["capture_health_at_stop"]=m_capture->health();
+    m_recordSummary["video_first_comparison_at_stop"]=m_videoFirst.summary();
     m_recordSummary["midpoint_calibration"]=m_calibration.summary();m_recordSummary["analysis_log_write_error"]=m_exposureRecordError;
     m_recordSummary["midpoint_calibration_conclusion"]=Exposure::calibrationConclusion(m_recordSummary.value("midpoint_calibration").toObject(),m_recordSummary);
     m_recordSummary["clock_alignment_verified"]=m_midpointConfirmed->isChecked();m_recordSummary["clock_confirmation_basis"]="operator confirmation";
     m_recordSummary["device_directory"]=m_deviceDirectory;m_recordSummary["device_time_jumps"]=qint64(m_deviceTimeJumps);
     m_recordSummary["disk_free_bytes_at_stop"]=QString::number(m_diskFreeBytes);
-    m_midpointCsv.close();m_exposureLog.close();m_discontinuityLog.close();keepAwake(false);m_finishingRecording=true;m_record->setEnabled(false);m_record->setText(QStringLiteral("正在保存…"));
+    m_midpointCsv.close();m_exposureLog.close();m_discontinuityLog.close();m_cycleLog.close();m_healthLog.close();m_receivedLog.close();m_frameImuLog.close();keepAwake(false);m_finishingRecording=true;m_record->setEnabled(false);m_record->setText(QStringLiteral("正在保存…"));
     m_recordInfo->setText(QStringLiteral("正在排空视频缓存并完成文件索引，请稍候…"));
     emit recordingChanged(true,true,m_recordInfo->text());emit message(m_recordInfo->text());
 }
@@ -837,24 +1710,41 @@ void SyncPanel::finishRecording() {
     const auto video=m_capture->recorder().state();const auto serial=m_serial.snapshot();
     if(video.active||(m_serial.isRunning()&&(!serial.recordingPath.isEmpty()||serial.recordingStoppedNs<m_recordEndNs)))return;
     auto summary=m_recordSummary;summary["video"]=video.json();summary["stop_reason"]=m_recordStopReason;
+    summary["recording_mode"]="text_only";summary["video_recording_enabled"]=false;
     summary["camera_context_at_stop"]=m_cameraContext?m_cameraContext():QJsonObject();
     summary["serial_crc_errors_connection_total"]=qint64(serial.badCrc);summary["imu_sequence_gaps_connection_total"]=qint64(serial.imuGaps);
     summary["edge_sequence_gaps_connection_total"]=qint64(serial.edgeGaps);summary["driver_overruns_connection_total"]=qint64(serial.driverOverruns);
     summary["exposure_edge_queue_dropped_connection_total"]=qint64(serial.exposureEdgesDropped);
     summary["camera_metadata_queue_dropped"]=qint64(m_capture->metadataDrops()-m_recordMetadataDrops);
+    summary["imu_loss_percent_connection_total"]=serial.imuLossPercent();
+    summary["imu_received_connection_total"]=qint64(serial.imuCount);
+    summary["imu_duplicates_connection_total"]=qint64(serial.imuDuplicates);
     summary["serial_record_error"]=serial.recordError;summary["started_host_mono_ns"]=m_recordStartNs;summary["stopped_host_mono_ns"]=m_recordEndNs;
     summary["invalid_camera_frames"]=qint64(m_capture->invalidFrames()-m_recordInvalidFrames);
-    const bool complete=video.json().value("complete").toBool()&&serial.recordError.isEmpty()&&m_exposureRecordError.isEmpty()&&m_recordStopReason.isEmpty();
+    const auto cycles=summary.value("cycle_validation").toObject(); bool cycleCheck=cycles.value("queue_drops").toInteger()==0&&cycles.value("row_drops").toInteger()==0;
+    for(const auto &entry:cycles.value("channels").toArray()) {
+        const auto c=entry.toObject();
+        const auto settled=c.value("complete_cycles").toInteger()-c.value("boundary_cycles").toInteger();
+        cycleCheck=cycleCheck&&settled>0&&c.value("one_frame_cycles").toInteger()==settled&&
+            c.value("invalid_edge_transitions").toInteger()==0;
+    }
+    summary["one_frame_per_complete_cycle_check_passed"]=cycleCheck;
+    summary["cycle_check_is_conditional_on_shared_clock"]=true;
+    bool complete=video.json().value("complete").toBool()&&serial.recordError.isEmpty()&&m_exposureRecordError.isEmpty()&&m_recordStopReason.isEmpty();
     summary["recording_completed_normally"]=complete;QString saveError;
+    m_issueLog.stop(m_recordEndNs,summary);
+    if(!m_issueLog.error().isEmpty()) {saveError=m_issueLog.error();complete=false;summary["recording_completed_normally"]=false;summary["issue_log_error"]=saveError;}
     for(const auto &name:{"exposure_summary.json","summary.json"}) {
         QSaveFile output(QDir(m_recordDirectory).filePath(name));const auto bytes=QJsonDocument(summary).toJson();
         if(!output.open(QIODevice::WriteOnly)||output.write(bytes)!=bytes.size()||!output.commit())saveError=QStringLiteral("录制摘要写入失败");
     }
     QString status=complete&&saveError.isEmpty()?QStringLiteral("保存完成"):QStringLiteral("录制已结束，请检查摘要中的异常");
     status+=QStringLiteral(" · %1 帧 · %2").arg(video.written).arg(m_recordDirectory);
+    if(!m_recordStopReason.isEmpty())status+=QStringLiteral(" · 停止原因：")+m_recordStopReason;
+    status+=cycleCheck?QStringLiteral(" · 完整周期均对应1帧（同源条件）"):QStringLiteral(" · 周期对应存在异常或覆盖不足，请查 cycle_validation.jsonl");
     if(!video.error.isEmpty())status+=" · "+video.error;
     if(!saveError.isEmpty())status+=" · "+saveError;
-    m_recordDirectory.clear();m_deviceDirectory.clear();m_finishingRecording=false;m_epoch->setEnabled(true);m_record->setText(QStringLiteral("开始录制"));
+    m_recordDirectory.clear();m_deviceDirectory.clear();m_finishingRecording=false;m_epoch->setEnabled(true);m_record->setText(QStringLiteral("开始文本采集"));
     m_record->setEnabled(canRecord());m_recordInfo->setText(status);emit recordingChanged(false,false,status);emit message(status);
 }
 void SyncPanel::exportFrame(const Protocol::FrameMetadata &) {

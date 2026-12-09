@@ -38,20 +38,34 @@ inline QJsonObject checkDisplay() {
     const bool clear=!near(cleared,QColor(220,35,45))&&!near(cleared,QColor(25,160,220));
     view.setFrame(frame,-1,false,false); const auto mono=view.grab().toImage();
     const bool monoComplete=near(mono.pixelColor(100,220),QColor(220,35,45))&&near(mono.pixelColor(540,220),QColor(25,160,220));
+    const QList<QSize> modesToTest={{2560,720},{1280,7200},{640,472},{640,480},{1280,480},
+        {1920,1092},{1920,1072},{1920,1080},{1920,1192},{1920,1200},{1280,712},{1280,720},{3840,1080},{3840,1200}};
     QList<VideoFormat> modes;
-    for(const auto &size:StreamSettings::resolutions()) modes.append({size,30,60,"MJPG",int(modes.size())});
-    modes.append({{3840,1080},30,60,"MJPG",99});
-    modes.append({{3840,1080},30,30,"MJPG",100});
-    modes.append({{3840,1080},2,60,"YUY2",101});
-    modes.append({{4096,2160},30,60,"MJPG",102});
+    for(const auto &size:modesToTest) modes.append({size,30,60,"MJPG",int(modes.size()),60.0,166666});
+    modes.append({{3840,1080},30,60,"MJPG",99,60.0,333333});
+    modes.append({{3840,1080},30,30,"MJPG",100,60.0,333333});
+    modes.append({{1024,768},2,60,"YUY2",101});
+    modes.append({{4096,2160},30,60,"MJPG",102,60.0,166666});
     const auto filtered=StreamSettings::formats(modes);
-    bool formatsOk=filtered.size()==8;
-    for(const auto &mode:filtered) formatsOk=formatsOk&&mode.pixelFormat()=="MJPG"&&qFuzzyCompare(mode.targetFps,60.0)&&mode.capability<99;
+    const QByteArray spca="USB#VID_1BCF&PID_0B15&MI_00";
+    const bool sourceRestartOk=StreamSettings::requiresSourceRestart(spca,{1280,720})&&
+        StreamSettings::requiresSourceRestart(spca,{1280,712})&&
+        StreamSettings::requiresSourceRestart(spca,{1920,1080})&&
+        !StreamSettings::requiresSourceRestart(spca,{1280,480})&&
+        !StreamSettings::requiresSourceRestart("USB#VID_1234&PID_5678",{1280,720});
+    bool formatsOk=filtered.size()==modesToTest.size()&&!StreamSettings::captureSizeEnabled({3840,1200})&&sourceRestartOk;
+    for(const auto &mode:filtered)
+        formatsOk=formatsOk&&mode.pixelFormat()=="MJPG"&&qFuzzyCompare(mode.targetFps,60.0)&&
+          mode.size!=QSize(3840,1200)&&mode.capability!=99&&mode.capability!=100&&
+          StreamSettings::frameInterval(mode,166666)==166666;
     const auto slow=StreamSettings::formats({{{1920,1080},15,30,"MJPG",0}});
-    formatsOk=formatsOk&&slow.size()==1&&qFuzzyCompare(slow.first().targetFps,30.0);
+    formatsOk=formatsOk&&slow.size()==1&&qFuzzyCompare(slow.first().targetFps,30.0)&&
+        slow.first().size==QSize(1920,1080);
     const bool layoutOk=StreamSettings::useStereo(0,{3840,1080})&&StreamSettings::useStereo(0,{3840,1200})&&
-        StreamSettings::useStereo(0,{2560,720})&&!StreamSettings::useStereo(0,{1920,1080})&&
-        !StreamSettings::useStereo(0,{1280,720})&&StreamSettings::useStereo(1,{1920,1080})&&!StreamSettings::useStereo(2,{3840,1080});
+        StreamSettings::useStereo(0,{2560,720})&&StreamSettings::useStereo(0,{1280,480})&&
+        !StreamSettings::useStereo(0,{1920,1080})&&!StreamSettings::useStereo(0,{1920,1092})&&
+        !StreamSettings::useStereo(0,{1280,7200})&&!StreamSettings::useStereo(0,{1280,720})&&
+        StreamSettings::useStereo(1,{1920,1080})&&!StreamSettings::useStereo(2,{3840,1080});
     return {{"synthetic_only",true},{"source_width",3840},{"source_height",1080},{"image_conversion",!decoded.isNull()},
             {"left_crop",left},{"right_crop",right},{"swap",swap},{"clear",clear},{"jpeg_codec",jpegOk},
             {"mono_complete_frame",monoComplete},{"resolution_filter_and_dedup",formatsOk},{"automatic_layout",layoutOk},

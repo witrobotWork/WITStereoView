@@ -89,9 +89,11 @@ public:
 
 QJsonObject VideoRecorder::State::json() const {
     return {{"active",active},{"finalizing",finalizing},{"directory",directory},{"error",error},
-        {"received_frames",qint64(received)},{"video_frames",qint64(written)},{"timestamp_rows",qint64(indexed)},
+        {"received_frames",qint64(received)},{"video_frames",qint64(videoEnabled?written:0)},{"timestamp_rows",qint64(indexed)},
+        {"recording_mode",videoEnabled?"video_and_text":"text_only"},
         {"dropped_frames",qint64(dropped)},{"device_sequence_missing",qint64(sequenceMissing)},{"device_sequence_duplicates",qint64(duplicates)},
         {"queued_bytes",queuedBytes},{"jpeg_bytes_written",writtenBytes},{"segments",segments},
+        {"peak_queued_bytes",peakQueuedBytes},{"max_frame_write_ms",maxWriteMs},{"max_segment_close_ms",maxSegmentCloseMs},
         {"start_host_mono_ns",QString::number(startNs)},{"end_host_mono_ns",QString::number(endNs)},
         {"complete",!active&&error.isEmpty()&&dropped==0&&written==indexed&&written>0}};
 }
@@ -105,17 +107,24 @@ bool VideoRecorder::start(const Options &o,QString *error) {
     }
     if(m_worker.joinable())m_worker.join();
     {std::lock_guard lock(m_mutex);m_options=o;if(!m_options.startNs)m_options.startNs=Protocol::monotonicNs();
-        m_state={};m_state.active=true;m_state.directory=o.directory;m_state.startNs=m_options.startNs;
+        m_state={};m_state.active=true;m_state.videoEnabled=o.recordVideo;m_state.directory=o.directory;m_state.startNs=m_options.startNs;
         m_queue.clear();m_receivedSeconds.clear();m_accept=true;m_finish=false;}
     m_worker=std::thread([this,options=m_options]{run(options);});return true;
 }
 void VideoRecorder::submit(const QByteArray &jpeg,const Protocol::FrameMetadata &metadata) {
     std::lock_guard lock(m_mutex);if(!m_accept||metadata.receivedNs<m_state.startNs)return;
     ++m_state.received;++m_receivedSeconds[(metadata.receivedNs-m_state.startNs)/1000000000LL];
-    if(jpeg.size()>m_options.queueBytes-m_state.queuedBytes||!jpeg.startsWith(QByteArray::fromHex("ffd8"))) {
-        ++m_state.dropped;m_state.error=QStringLiteral("视频缓存已满或输入不是原始 MJPG；已结束本次录制，请检查磁盘写速");
+    qint64 queueCost=jpeg.size();
+    if(!m_options.recordVideo) {queueCost=512;for(const auto &part:metadata.app0)queueCost+=part.size();}
+    const bool overflow=queueCost>m_options.queueBytes-m_state.queuedBytes;
+    if(overflow||(m_options.recordVideo&&!jpeg.startsWith(QByteArray::fromHex("ffd8")))) {
+        ++m_state.dropped;
+        m_state.error=overflow?
+            QStringLiteral("采集写盘缓存不足：当前 %1 MiB，当前记录 %2 MiB，上限 %3 MiB；已停止采集，请检查磁盘写速")
+                .arg(m_state.queuedBytes/1048576.0,0,'f',2).arg(queueCost/1048576.0,0,'f',2).arg(m_options.queueBytes/1048576.0,0,'f',2):
+            QStringLiteral("收到非MJPG样本，已停止录制");
         m_accept=false;m_finish=true;m_state.finalizing=true;m_state.endNs=metadata.receivedNs;
-    } else {m_queue.push_back({jpeg,metadata});m_state.queuedBytes+=jpeg.size();}
+    } else {m_queue.push_back({m_options.recordVideo?jpeg:QByteArray(),metadata,queueCost});m_state.queuedBytes+=queueCost;m_state.peakQueuedBytes=qMax(m_state.peakQueuedBytes,m_state.queuedBytes);}
     m_ready.notify_one();
 }
 void VideoRecorder::stop(qint64 endNs) {
@@ -142,12 +151,15 @@ void VideoRecorder::run(Options options) {
             Sample sample;
             {std::unique_lock lock(m_mutex);m_ready.wait(lock,[this]{return m_finish||!m_queue.empty();});
                 if(m_queue.empty()){if(m_finish)break;continue;}
-                sample=std::move(m_queue.front());m_queue.pop_front();m_state.queuedBytes-=sample.jpeg.size();}
+                sample=std::move(m_queue.front());m_queue.pop_front();m_state.queuedBytes-=sample.queueCost;}
             const auto &m=sample.metadata;
+            const auto writeStarted=Protocol::monotonicNs();
             if(session&&session!=m.captureSession)throw std::runtime_error("Camera session changed during recording");
             session=m.captureSession;
-            if(!avi.file.isOpen()||(avi.frames&&avi.projectedSize(sample.jpeg.size())>options.segmentBytes)) {
-                avi.close();int part;{std::lock_guard lock(m_mutex);part=++m_state.segments;}
+            if(options.recordVideo&&(!avi.file.isOpen()||(avi.frames&&avi.projectedSize(sample.jpeg.size())>options.segmentBytes))) {
+                const auto closeStarted=Protocol::monotonicNs();
+                avi.close();int part;{std::lock_guard lock(m_mutex);part=++m_state.segments;
+                    m_state.maxSegmentCloseMs=qMax(m_state.maxSegmentCloseMs,(Protocol::monotonicNs()-closeStarted)/1e6);}
                 avi.open(options.directory,part,options.size,options.nominalFps);
             }
             int missing=0;
@@ -156,13 +168,13 @@ void VideoRecorder::run(Options options) {
             if(m.sequenceValid){lastSequence=m.sequence;haveSequence=true;}
             auto row=m.json(options.epoch2000);quint64 index;
             {std::lock_guard lock(m_mutex);index=m_state.written;}
-            row["saved_frame_index"]=qint64(index);row["video_file"]=avi.name;row["video_frame_index"]=qint64(avi.frames);row["sequence_gap"]=missing;
-            avi.append(sample.jpeg,m.receivedNs);
+            row["saved_frame_index"]=qint64(index);row["video_file"]=avi.name;row["video_frame_index"]=options.recordVideo?QJsonValue(qint64(avi.frames)):QJsonValue();row["sequence_gap"]=missing;
+            if(options.recordVideo)avi.append(sample.jpeg,m.receivedNs);
             {std::lock_guard lock(m_mutex);++m_state.written;m_state.writtenBytes+=sample.jpeg.size();}
             const auto bytes=csvRow(row);writeAll(frames,bytes);writeAll(compat,bytes);writeAll(headers,QJsonDocument(row).toJson(QJsonDocument::Compact)+'\n');
             ++savedSeconds[(m.receivedNs-options.startNs)/1000000000LL];
             if(m.frameTimeValid&&!m.referenceOnly)++deviceSeconds[m.unixUs(options.epoch2000)/1000000];
-            {std::lock_guard lock(m_mutex);++m_state.indexed;}
+            {std::lock_guard lock(m_mutex);++m_state.indexed;m_state.maxWriteMs=qMax(m_state.maxWriteMs,(Protocol::monotonicNs()-writeStarted)/1e6);}
         }
         avi.close();State final;std::map<qint64,quint64> received;
         {std::lock_guard lock(m_mutex);final=m_state;received=m_receivedSeconds;}
@@ -186,7 +198,7 @@ void VideoRecorder::run(Options options) {
         m_accept=false;m_finish=true;m_state.dropped+=m_queue.size();m_queue.clear();m_state.queuedBytes=0;
         if(!m_state.endNs)m_state.endNs=Protocol::monotonicNs();
         final=m_state;final.active=false;final.finalizing=false;}
-    QSaveFile summary(QDir(options.directory).filePath("video_summary.json"));const auto bytes=QJsonDocument(final.json()).toJson();
+    QSaveFile summary(QDir(options.directory).filePath(options.recordVideo?"video_summary.json":"camera_summary.json"));const auto bytes=QJsonDocument(final.json()).toJson();
     if(!summary.open(QIODevice::WriteOnly)||summary.write(bytes)!=bytes.size()||!summary.commit()) {
         std::lock_guard lock(m_mutex);if(m_state.error.isEmpty())m_state.error=QStringLiteral("视频摘要写入失败");
     }

@@ -12,6 +12,7 @@
 #include <QMediaPlayer>
 #include <QVideoSink>
 #include <QFontDatabase>
+#include <QPainter>
 #include <iostream>
 #include <stdexcept>
 #include <functional>
@@ -91,9 +92,27 @@ void failures() {
     o.directory=blocked;o.queueBytes=128*1024;expect(recorder.start(o),"writer start does not perform GUI-thread I/O");wait(recorder);
     expect(!recorder.state().error.isEmpty(),"asynchronous open failure is observable");
 }
+void filledPreview() {
+    QImage source(400,100,QImage::Format_RGB32);source.fill(Qt::red);
+    {QPainter painter(&source);painter.fillRect(200,0,200,100,Qt::green);}
+    const QVideoFrame frame(source);VideoView view("fill check");view.resize(800,500);
+    view.setFrameInfo("Frame 123\n2026-12-01 00:00:00.123456Z");
+    view.setFrame(frame,0,false,false);view.show();QApplication::processEvents();
+    const auto picture=view.grab().toImage();
+    for(const auto point:{QPoint(3,250),QPoint(796,250),QPoint(400,3),QPoint(400,496)}) {
+        const auto pixel=picture.pixelColor(qRound(point.x()*picture.devicePixelRatio()),qRound(point.y()*picture.devicePixelRatio()));
+        expect(pixel.red()>200&&pixel.green()<30,"video covers all four tile edges even with frame metadata overlay");
+    }
+    view.setFrame(frame,0,true,false);const auto swapped=view.grab().toImage();
+    expect(swapped.pixelColor(400,250).green()>200&&swapped.pixelColor(400,250).red()<30,"fill preview preserves eye selection and swap");
+    expect(frame.toImage()==source,"preview crop/metadata never modifies original frame pixels");
+}
 void overlay() {
     const auto bytes=jpeg(1,{640,360});const QVideoFrame frame(QImage::fromData(bytes,"JPG"));
     expect(frame.isValid(),"decoded JPEG creates a valid video frame for overlay check");
+    QByteArray payload=QByteArray::fromHex("ffd8ffe0000850505331ffda");payload+=bytes.mid(2);
+    expect(!QImage::fromData(payload,"JPG").isNull()&&Protocol::mjpgSampleComplete(payload),
+        "real decodable JPEG containing FFDA in opaque APP0 passes guard");
     VideoView view("test");view.resize(800,500);view.setFrame(frame,-1,false,false);view.setFps(60);view.show();QApplication::processEvents();
     const auto at60=view.grab().toImage().copy();view.setFps(12.34);view.repaint();const auto at12=view.grab().toImage().copy();
     const auto images=qEnvironmentVariable("WIT_RECORDING_TEST_IMAGES");
@@ -108,6 +127,6 @@ int main(int argc,char **argv) {
     // load a font so different digits produce different pixels in this check.
     const int font=QFontDatabase::addApplicationFont("C:/Windows/Fonts/arial.ttf");
     if(font>=0)app.setFont(QFont(QFontDatabase::applicationFontFamilies(font).first()));
-    try{filesAndIndices();failures();overlay();std::cout<<"PASS "<<checks<<" video recording assertions\n";return 0;}
+    try{filesAndIndices();failures();filledPreview();overlay();std::cout<<"PASS "<<checks<<" video recording assertions\n";return 0;}
     catch(const std::exception &e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}
 }

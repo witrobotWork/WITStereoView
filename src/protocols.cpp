@@ -48,11 +48,20 @@ quint16 crc16(QByteArrayView bytes) {
 }
 void SerialDecoder::resetClock() {
     ++epoch; m_haveImu=false; m_tickWrap=0; m_haveEdge.fill(false);
+    m_recentEdges={};m_nextRecentEdge={};
+}
+void SerialDecoder::rememberFault(QJsonObject event) {
+    event["event_index"]=qint64(++faultEvents);m_faults.append(event);
+    while(m_faults.size()>32)m_faults.removeAt(0);
 }
 QVector<QJsonObject> SerialDecoder::feed(QByteArrayView bytes,qint64 receivedNs) {
     m_buffer.append(bytes.data(),bytes.size());
     QVector<QJsonObject> out;
-    if(m_buffer.size()>2*1024*1024) {const auto drop=m_buffer.size()-1024*1024; skipped+=drop; m_buffer.remove(0,drop);}
+    if(m_buffer.size()>2*1024*1024) {
+        const auto drop=m_buffer.size()-1024*1024;skipped+=drop;
+        rememberFault({{"kind","decoder_buffer_drop"},{"host_mono_ns",receivedNs},{"stream_offset",qint64(m_streamOffset)},{"bytes",qint64(drop)}});
+        m_buffer.remove(0,drop);m_streamOffset+=quint64(drop);
+    }
     qsizetype cursor=0;
     while(m_buffer.size()-cursor>=2) {
         const QByteArrayView view(m_buffer.constData()+cursor,m_buffer.size()-cursor);
@@ -61,14 +70,26 @@ QVector<QJsonObject> SerialDecoder::feed(QByteArrayView bytes,qint64 receivedNs)
         else if(header==0x5aa5||header==0x5ba5) {
             if(view.size()<4) break;
             if(header==0x5aa5&&u8(view,2)>=1&&u8(view,2)<=3&&u8(view,3)==112) size=112;
+            if(header==0x5aa5&&u8(view,2)==4&&u8(view,3)==116) size=116;
+            if(header==0x5aa5&&u8(view,2)==5&&u8(view,3)==192) size=192;
             if(header==0x5ba5&&u8(view,2)==1&&u8(view,3)==36) size=36;
             if(!size) {++cursor; ++skipped; continue;}
         } else {++cursor; ++skipped; continue;}
         if(view.size()<size) break;
         const auto raw=view.first(size);
-        if(crc16(raw.first(size-2))!=u16(raw,size-2)) {++badCrc; ++cursor; continue;}
+        const auto calculated=crc16(raw.first(size-2)),received=u16(raw,size-2);
+        if(calculated!=received) {
+            ++badCrc;
+            rememberFault({{"kind","crc_candidate_failed"},{"host_mono_ns",receivedNs},{"stream_offset",qint64(m_streamOffset+quint64(cursor))},
+                {"candidate_size",size},{"crc_calculated",calculated},{"crc_received",received},
+                {"previous_valid_hex",QString::fromLatin1(m_lastValidRaw.toHex())},
+                {"received_window_hex",QString::fromLatin1(view.first(qMin(view.size(),qsizetype(1024))).toByteArray().toHex())},
+                {"note","CRC failures count candidates during resynchronization, not confirmed missing video frames"}});
+            ++cursor;continue;
+        }
         cursor+=size;
-        QJsonObject r{{"host_mono_ns",receivedNs},{"raw_hex",QString::fromLatin1(raw.toByteArray().toHex())},{"crc_valid",true}};
+        const auto rawBytes=raw.toByteArray();
+        QJsonObject r{{"host_mono_ns",receivedNs},{"raw_hex",QString::fromLatin1(rawBytes.toHex())},{"crc_valid",true}};
         if(header==0x5aa5) {
             const quint32 uptime=u32(raw,4);
             if(m_haveUptime&&uptime<m_lastUptime&&m_lastUptime-uptime<0x80000000U) resetClock();
@@ -77,7 +98,23 @@ QVector<QJsonObject> SerialDecoder::feed(QByteArrayView bytes,qint64 receivedNs)
             r["kind"]="status"; r["version"]=u8(raw,2);
             const char *names[]={"uptime_ms","capture_tick_hz","core_hz","pps_count","rmc_dma_count","utc_fault","imu_samples","imu_overruns","imu_tx_busy","uart0_rx_bytes_or_v1_clock_error"};
             for(int i=0;i<10;++i) r[names[i]]=qint64(u32(raw,4+i*4));
-            r["report_drops"]=u16(raw,108);
+            r["report_drops"]=u16(raw,size==192?188:size==116?112:108);
+            if(size>=116) r["camera_power_status"]=qint64(u32(raw,108));
+            if(size==192) {
+                const char *names[]={"firmware_build","reset_flags_raw","tx_queue_packed","dma_errors","dma_stalls",
+                    "dma_discarded_bytes","tx_enqueued_bytes","dma_handed_bytes","tx_busy_records","capture_queue0_packed",
+                    "capture_queue1_packed","same_level_irqs0","same_level_irqs1","repending_irqs0","repending_irqs1",
+                    "imu_startup_irqs_ignored","main_loop_max_ticks","imu_spi_errors","imu_init_attempts"};
+                QJsonObject diagnostic;for(int i=0;i<19;++i)diagnostic[names[i]]=qint64(u32(raw,112+i*4));
+                const auto version=u32(raw,112),reset=u32(raw,116),queue=u32(raw,120);
+                diagnostic["firmware_version"]=QStringLiteral("%1.%2.%3").arg((version>>16)&255).arg((version>>8)&255).arg(version&255);
+                diagnostic["tx_queue_bytes"]=int(queue&65535);diagnostic["tx_peak_queue_bytes"]=int(queue>>16);
+                QJsonArray causes;const char *labels[]={"V12 domain power","option-byte loader","NRST pin","power reset","software reset","free watchdog","window watchdog","low-power reset"};
+                const int bits[]={23,25,26,27,28,29,30,31};
+                for(int i=0;i<8;++i)if(reset&(quint32(1)<<bits[i]))causes.append(QString::fromLatin1(labels[i]));
+                diagnostic["reset_causes"]=causes;diagnostic["main_loop_max_us"]=u32(raw,176)/8.0;
+                r["diagnostics"]=diagnostic;
+            }
             QJsonArray channels; const double hz=u32(raw,8);
             const char *fields[]={"status","period_ticks","high_ticks","edges","cycles","invalid","overruns","level"};
             for(int ch=0;ch<2;++ch) {
@@ -93,10 +130,18 @@ QVector<QJsonObject> SerialDecoder::feed(QByteArrayView bytes,qint64 receivedNs)
         } else if(header==0x5ba5) {
             const int ch=u8(raw,6),flags=u8(raw,7); const quint16 seq=u16(raw,4); const quint64 ticks=u64(raw,8),utc=u64(raw,16);
             if(ch>1||(flags&~7)) {skipped+=size; continue;}
-            if(m_haveEdge[ch]&&ticks<m_edgeTicks[ch]) resetClock();
+            bool repeated=false;
+            for(const auto &previous:m_recentEdges[ch])if(previous==rawBytes){repeated=true;break;}
             int gap=0;
-            if(m_haveEdge[ch]) {const quint16 delta=quint16(seq-m_edgeSeq[ch]); if(!delta) ++duplicates; else if(delta<0x8000) {gap=delta-1; edgeMissing+=gap;} else resetClock();}
-            m_haveEdge[ch]=true; m_edgeSeq[ch]=seq; m_edgeTicks[ch]=ticks;
+            if(repeated) {
+                ++duplicates;++edgeDuplicates;r["duplicate"]=true;
+            } else {
+                if(m_haveEdge[ch]&&ticks<m_edgeTicks[ch])resetClock();
+                if(m_haveEdge[ch]) {r["sequence_previous"]=m_edgeSeq[ch];const quint16 delta=quint16(seq-m_edgeSeq[ch]); if(!delta) {++duplicates; ++edgeDuplicates;} else if(delta<0x8000) {gap=delta-1; edgeMissing+=gap;} else resetClock();}
+                m_haveEdge[ch]=true; m_edgeSeq[ch]=seq; m_edgeTicks[ch]=ticks;
+                auto &recent=m_recentEdges[ch];auto &next=m_nextRecentEdge[ch];
+                recent[next]=rawBytes;next=(next+1)%recent.size();
+            }
             const bool valid=(flags&2)&&validUtc(utc);
             r["kind"]="edge"; r["seq"]=seq; r["channel"]=ch; r["pin"]=channelName(ch); r["flags"]=flags;
             r["rising"]=(flags&1)!=0; r["mcu_ticks"]=QString::number(ticks); r["device_time_us"]=double(ticks)/8.0;
@@ -109,7 +154,7 @@ QVector<QJsonObject> SerialDecoder::feed(QByteArrayView bytes,qint64 receivedNs)
             const quint16 seq=u16(raw,2); const quint32 tick=u32(raw,4);
             if(m_haveImu&&tick<m_lastTick) {if(m_lastTick-tick>0x80000000U) m_tickWrap+=quint64(1)<<32; else resetClock();}
             int gap=0;
-            if(m_haveImu) {const quint16 delta=quint16(seq-m_lastSeq); if(!delta) ++duplicates; else if(delta<0x8000) {gap=delta-1; imuMissing+=gap;} else resetClock();}
+            if(m_haveImu) {r["sequence_previous"]=m_lastSeq;const quint16 delta=quint16(seq-m_lastSeq); if(!delta) {++duplicates; ++imuDuplicates;} else if(delta<0x8000) {gap=delta-1; imuMissing+=gap;} else resetClock();}
             m_haveImu=true; m_lastSeq=seq; m_lastTick=tick;
             r["kind"]="imu"; r["seq"]=seq; r["device_tick_100us"]=qint64(tick); r["device_time_us"]=qint64((m_tickWrap+tick)*100);
             r["sequence_gap"]=gap; r["accel_g"]=triple(raw,8,8192.0); r["gyro_dps"]=triple(raw,14,65.5);
@@ -123,9 +168,15 @@ QVector<QJsonObject> SerialDecoder::feed(QByteArrayView bytes,qint64 receivedNs)
                 if(valid) {r["utc_unix_us"]=qint64(utc); if(m_formatUtc) r["utc"]=utcText(qint64(utc));}
             } else {r["legacy_camera_ticks"]=QJsonArray{qint64(u32(raw,20)),qint64(u32(raw,24))}; r["legacy_camera_counts"]=QJsonArray{u16(raw,30),u16(raw,32)};}
         }
-        r["epoch"]=qint64(epoch); out.append(r);
+        r["epoch"]=qint64(epoch);
+        if(r.value("sequence_gap").toInt()>0) {
+            auto fault=r;fault["kind"]="sequence_gap";fault["record_kind"]=r.value("kind");
+            fault["previous_valid_hex"]=QString::fromLatin1(m_lastValidRaw.toHex());
+            fault["stream_offset"]=qint64(m_streamOffset+quint64(cursor)-quint64(size));rememberFault(fault);
+        }
+        m_lastValidRaw=rawBytes;out.append(r);
     }
-    if(cursor) m_buffer.remove(0,cursor);
+    if(cursor){m_buffer.remove(0,cursor);m_streamOffset+=quint64(cursor);}
     return out;
 }
 
@@ -135,7 +186,8 @@ qint64 FrameMetadata::unixUs(bool epoch2000) const {
 }
 QJsonObject FrameMetadata::json(bool epoch2000) const {
     QJsonObject r{{"host_mono_ns",receivedNs},{"local_receive_index",qint64(localIndex)},{"capture_session",qint64(captureSession)},{"source",source},{"parse_state",state},
-        {"sequence_valid",sequenceValid},{"frame_time_valid",frameTimeValid},{"reference_only",referenceOnly},
+        {"sequence_valid",sequenceValid},{"frame_time_valid",frameTimeValid},{"reference_only",referenceOnly},{"sample_valid",sampleValid},
+        {"sample_validation_error",sampleValidationError},
         {"app0_count",app0Count},{"uvc_payload_header_available",false},{"media_time_100ns",mediaTime100ns}};
     if(sequenceValid) r["device_frame_seq"]=qint64(sequence);
     if(frameTimeValid||referenceOnly) {r["device_unix_us"]=unixUs(epoch2000); r["device_utc"]=utcText(unixUs(epoch2000));}
@@ -148,17 +200,69 @@ QString FrameMetadata::previewText(bool epoch2000) const {
         frameTimeValid?utcText(unixUs(epoch2000)):referenceOnly?QStringLiteral("仅 PPS 秒参考"):QStringLiteral("设备时间：未提供"));
 }
 bool mjpgSampleComplete(QByteArrayView jpeg) {
-    if(jpeg.size()<256) return false;
+    return mjpgSampleIssue(jpeg).isEmpty();
+}
+QString mjpgSampleIssue(QByteArrayView jpeg,QSize expectedSize) {
+    if(jpeg.size()<4) return QStringLiteral("sample_too_short");
     const auto *p=reinterpret_cast<const uchar*>(jpeg.data());
-    if(p[0]!=0xff||p[1]!=0xd8) return false;
-    if(p[jpeg.size()-2]!=0xff||p[jpeg.size()-1]!=0xd9) return false;
-    for(qsizetype i=2;i+1<jpeg.size();++i) {
-        if(p[i]!=0xff) continue;
-        const uchar marker=p[i+1];
-        if(marker==0xda) return false;                       // scan starts before any SOF
-        if(marker==0xc0||marker==0xc1||marker==0xc2) return true;
+    if(p[0]!=0xff||p[1]!=0xd8) return QStringLiteral("missing_soi");
+    // Some capture drivers append zero padding to the sample. Validate the
+    // complete JPEG before the padding and keep the original bytes for evidence.
+    qsizetype end=jpeg.size();
+    while(end>2&&p[end-1]==0) --end;
+    if(p[end-2]!=0xff||p[end-1]!=0xd9) return QStringLiteral("missing_terminal_eoi");
+    jpeg=jpeg.first(end);
+    // APP/DQT/DHT/COM payloads are length-delimited binary data. Never scan
+    // inside them for markers: a PPS1 timestamp can legitimately contain FFDA.
+    qsizetype at=2;
+    bool haveSof=false,haveScan=false,inScan=false;
+    qsizetype scanBytes=0;
+    while(at+1<jpeg.size()) {
+        if(inScan) {
+            while(at<jpeg.size()&&p[at]!=0xff) {++at;++scanBytes;}
+            if(at+1>=jpeg.size())return QStringLiteral("truncated_scan");
+            const auto start=at;
+            while(at<jpeg.size()&&p[at]==0xff)++at;
+            if(at>=jpeg.size())return QStringLiteral("truncated_scan_marker");
+            const auto marker=p[at];
+            if(marker==0||(marker>=0xd0&&marker<=0xd7)) {++at;++scanBytes;continue;}
+            if(!scanBytes)return QStringLiteral("empty_scan");
+            inScan=false;at=start;
+        }
+        if(p[at]!=0xff)return QStringLiteral("invalid_header_marker");
+        while(at<jpeg.size()&&p[at]==0xff)++at;
+        if(at>=jpeg.size())return QStringLiteral("truncated_header_marker");
+        const uchar marker=p[at++];
+        if(marker==0xda&&!haveSof)return QStringLiteral("scan_before_sof");
+        if(marker==0xd9) {
+            if(!haveSof)return QStringLiteral("missing_sof");
+            if(!haveScan)return QStringLiteral("missing_scan");
+            return at==jpeg.size()?QString():QStringLiteral("data_after_eoi");
+        }
+        if(marker==0||marker==0xd8||(marker>=0xd0&&marker<=0xd7))return QStringLiteral("unexpected_header_marker");
+        if(marker==1)continue;
+        if(at+2>jpeg.size())return QStringLiteral("truncated_segment_length");
+        const qsizetype length=(qsizetype(p[at])<<8)|p[at+1];
+        if(length<2)return QStringLiteral("invalid_segment_length");
+        if(length>jpeg.size()-at)return QStringLiteral("truncated_header_segment");
+        if(marker==0xc0||marker==0xc1||marker==0xc2) {
+            if(haveSof)return QStringLiteral("multiple_sof");
+            if(length<8||p[at+7]==0||length!=8+3*p[at+7]||
+               (p[at+3]==0&&p[at+4]==0)||(p[at+5]==0&&p[at+6]==0))
+                return QStringLiteral("invalid_sof");
+            const QSize encodedSize((p[at+5]<<8)|p[at+6],(p[at+3]<<8)|p[at+4]);
+            if(!expectedSize.isEmpty()&&encodedSize!=expectedSize)
+                return QStringLiteral("jpeg_size_mismatch: %1x%2, expected %3x%4")
+                    .arg(encodedSize.width()).arg(encodedSize.height()).arg(expectedSize.width()).arg(expectedSize.height());
+            haveSof=true;
+        }
+        if(marker==0xda) {
+            if(length<6||p[at+2]==0||length!=6+2*p[at+2])return QStringLiteral("invalid_sos");
+            haveScan=true;inScan=true;scanBytes=0;
+        }
+        at+=length;
     }
-    return false;
+    return haveSof?QStringLiteral("missing_scan_or_eoi"):QStringLiteral("missing_sof");
 }
 FrameMetadata jpegMetadata(QByteArrayView jpeg) {
     FrameMetadata result; result.state=QStringLiteral("APP0 未提供");
@@ -254,6 +358,9 @@ QJsonObject serialFileReport(const QString &path) {
         {"imu_count",qint64(imus)},{"edge_count",qint64(edges)},{"status_count",qint64(statuses)},
         {"crc_errors",qint64(decoder.badCrc)},{"skipped_bytes",qint64(decoder.skipped)},{"pending_bytes",qint64(decoder.pendingBytes())},
         {"imu_sequence_gaps",qint64(decoder.imuMissing)},{"edge_sequence_gaps",qint64(decoder.edgeMissing)},
-        {"last_imu",lastImu},{"last_status",lastStatus},{"recent_edges",recentEdges}};
+        {"imu_duplicates",qint64(decoder.imuDuplicates)},{"edge_duplicates",qint64(decoder.edgeDuplicates)},
+        {"imu_loss_percent",imus-decoder.imuDuplicates+decoder.imuMissing?100.0*decoder.imuMissing/(imus-decoder.imuDuplicates+decoder.imuMissing):0.0},
+        {"last_imu",lastImu},{"last_status",lastStatus},{"recent_edges",recentEdges},
+        {"decoder_faults",decoder.recentFaults()},{"decoder_fault_events",qint64(decoder.faultEvents)}};
 }
 }

@@ -1,4 +1,11 @@
-# 维特智能全局双目相机上位机 · WIT Stereo View 0.8.4
+# WIT Stereo View 视频采集分支
+
+`video` 分支维护 SPCA2688 摄像头的 DirectShow 开关流、多分辨率预览、双目异常检测与取证。目前程序版本为 `0.11.6+PreviewGraph.5`。
+
+- [视频采集与预览修改说明](docs/VIDEO_CHANGES.md)
+- [上位机修改交接](docs/VIDEO_HANDOVER.md)
+
+## 维特智能全局双目相机上位机 · WIT Stereo View 0.8.4 · 历史资料
 
 0.8.4 修复 Debug 正常、Release 无法取流的问题：将 Windows Sample Grabber COM 接口声明改为具备外部链接的共享声明，保留 Release 的 `-O3` 优化；增加真实 COM 接口回归检查和接收端配置错误日志。详见 [Release 取流修复说明](RELEASE_CAPTURE_FIX_084.md)。
 

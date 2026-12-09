@@ -24,9 +24,16 @@ public:
     bool hasOrigin() const {return m_haveOrigin;}
     qint64 originUs() const {return m_originUs;}
     QString status() const;
+    void setSelectedPair(const QJsonObject &pair);
+    void focusSelectedPair() {m_focusSelection=true;setSelectedPair(m_selectedPair);}
+    void showLiveArrival() {m_focusSelection=false;followLatest();}
+    bool followsSelectedPair() const {return m_focusSelection&&!m_selectedPair.isEmpty();}
+    void setPairSelectionHandler(std::function<void(quint64,quint64)> handler) {m_pairSelectionHandler=std::move(handler);}
 protected:
     void paintEvent(QPaintEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
     QString inspectionText(double seconds,double tolerance) const override;
     QString markerDetails(double seconds,const QString &details) const override;
 private:
@@ -57,4 +64,7 @@ private:
     qint64 m_originUs=0,m_latestReceiveNs=0,m_lastEdgeUs=0,m_lastFrameUs=0;
     quint64 m_invalidEdges=0,m_invalidFrames=0;
     std::array<bool,2> m_unknownUtcLevel{};
+    QJsonObject m_selectedPair,m_frozenSelectedPair;
+    bool m_focusSelection=true;
+    std::function<void(quint64,quint64)> m_pairSelectionHandler;
 };

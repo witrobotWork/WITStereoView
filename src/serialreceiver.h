@@ -6,7 +6,9 @@
 #include <QStringList>
 #include <atomic>
 #include <deque>
+#include <functional>
 #include "protocols.h"
+#include "streamaudit.h"
 
 struct TelemetrySample {
     qint64 deviceUs=0;
@@ -28,13 +30,27 @@ struct SerialSnapshot {
     int lastBatchBytes=0;
     quint32 driverQueued=0,maxDriverQueued=0;
     quint64 driverOverruns=0,plotDropped=0;
+    quint64 driverFramingErrors=0,driverParityErrors=0,driverBreaks=0;
+    QJsonArray receiveFaults,driverFaults;
     quint64 exposureEdgesDropped=0;
+    quint64 imuDuplicates=0,edgeDuplicates=0;
+    quint64 frameImuQueueDropped=0;
+    std::array<quint64,2> risingCount{},fallingCount{};
+    std::array<quint64,2> exposureFrames{};
+    double imuLossPercent() const {const auto expected=imuCount-imuDuplicates+imuGaps; return expected?100.0*imuGaps/expected:0;}
     qint64 publishedNs=0;
     quint64 connectionId=0;
+    quint32 clockEpoch=0;
+    qint64 connectedNs=0;
+    qint64 clockEpochStartedNs=0;
     QString recordingPath;
     qint64 recordingStoppedNs=0;
     QJsonObject imu,status;
     QVector<QJsonObject> edges;
+};
+struct SerialSyncBatch {
+    SerialSnapshot snapshot;
+    QVector<QJsonObject> edges,imus;
 };
 
 // No Qt SerialPort dependency: native Windows serial I/O runs off the GUI
@@ -45,13 +61,16 @@ public:
     explicit SerialReceiver(QObject *parent=nullptr):QThread(parent) {}
     ~SerialReceiver() override;
     static QVector<QPair<QString,QString>> ports();
-    bool begin(const QString &port,int baud,const QString &replayPath={});
+    bool begin(const QString &port,int baud,const QString &replayPath={},std::function<qint64()> startFrameCounts={});
     void stop();
     SerialSnapshot snapshot() const;
     QVector<TelemetrySample> takePlotSamples();
-    QVector<QJsonObject> takeExposureEdges();
+    SerialSyncBatch takeSyncBatch();
     QJsonObject imuBefore(qint64 monoNs) const;
-    void setRecordingPath(const QString &directory,qint64 boundaryNs=0);
+    QJsonObject imuNearestUtc(qint64 utcUs,quint64 connection,quint32 epoch) const;
+    void setRecordingPath(const QString &directory,qint64 boundaryNs=0,bool rawBinary=true);
+    bool startTextRecording(const QString &directory,quint64 connection,quint32 epoch,const std::function<qint64()> &startVideo);
+    qint64 stopTextRecording(const std::function<qint64()> &stopVideo);
 signals:
     void message(const QString &text);
 protected:
@@ -60,13 +79,13 @@ private:
     mutable QMutex m_mutex;
     SerialSnapshot m_state;
     QString m_replayPath,m_recordPath;
+    std::function<qint64()> m_startFrameCounts;
     qint64 m_recordBoundaryNs=0;
+    bool m_recordRawBinary=true;
     std::atomic<bool> m_stop{false};
-    struct ImuStamp {
-        qint64 receivedNs=0,utcUs=0;
-        quint32 epoch=0; int seq=0; bool valid=false,simulated=false;
-    };
+    using ImuStamp=ImuUtcStamp;
     std::deque<ImuStamp> m_history;
     QVector<TelemetrySample> m_plotSamples;
     QVector<QJsonObject> m_exposureEdges;
+    QVector<QJsonObject> m_imuRecords;
 };
