@@ -12,6 +12,7 @@
 #include <QMediaPlayer>
 #include <QVideoSink>
 #include <QFontDatabase>
+#include <QPainter>
 #include <iostream>
 #include <stdexcept>
 #include <functional>
@@ -91,9 +92,36 @@ void failures() {
     o.directory=blocked;o.queueBytes=128*1024;expect(recorder.start(o),"writer start does not perform GUI-thread I/O");wait(recorder);
     expect(!recorder.state().error.isEmpty(),"asynchronous open failure is observable");
 }
+void fittedPreview() {
+    QImage source(400,100,QImage::Format_RGB32);source.fill(Qt::red);
+    {QPainter painter(&source);painter.fillRect(200,0,200,100,Qt::green);}
+    const QVideoFrame frame(source);VideoView view("fit check");view.resize(800,500);
+    view.setFrameInfo("Frame 123\n2026-12-01 00:00:00.123456Z");
+    view.setFrame(frame,0,false,false);view.show();QApplication::processEvents();
+    const auto picture=view.grab().toImage();
+    const auto target=view.imageRect();
+    expect(qAbs(target.width()/target.height()-2)<1e-6,"eye retains its original aspect ratio");
+    expect(view.sourceRect()==QRectF(0,0,200,100),"preview uses the whole eye rather than a cropped source rectangle");
+    for(const auto offset:{QPointF(.02,.02),QPointF(.98,.02),QPointF(.02,.98),QPointF(.98,.98)}) {
+        const QPointF point(target.x()+target.width()*offset.x(),target.y()+target.height()*offset.y());
+        const auto pixel=picture.pixelColor(int(point.x()*picture.devicePixelRatio()),int(point.y()*picture.devicePixelRatio()));
+        expect(pixel.red()>200&&pixel.green()<30,"all image corners stay visible outside metadata and FPS");
+    }
+    const auto viewport=view.viewportRect();
+    const QPointF unused=target.left()-viewport.left()>2?
+        QPointF(viewport.left()+1,viewport.center().y()):QPointF(viewport.center().x(),viewport.top()+1);
+    expect(picture.pixelColor(int(unused.x()*picture.devicePixelRatio()),int(unused.y()*picture.devicePixelRatio())).red()<100,
+        "unused viewport has dark letterboxing");
+    view.setFrame(frame,0,true,false);const auto swapped=view.grab().toImage();
+    expect(swapped.pixelColor(400*swapped.devicePixelRatio(),250*swapped.devicePixelRatio()).green()>200,"fit preview preserves eye selection and swap");
+    expect(frame.toImage()==source,"preview scale/metadata never modifies original frame pixels");
+}
 void overlay() {
     const auto bytes=jpeg(1,{640,360});const QVideoFrame frame(QImage::fromData(bytes,"JPG"));
     expect(frame.isValid(),"decoded JPEG creates a valid video frame for overlay check");
+    QByteArray payload=QByteArray::fromHex("ffd8ffe0000850505331ffda");payload+=bytes.mid(2);
+    expect(!QImage::fromData(payload,"JPG").isNull()&&Protocol::mjpgSampleComplete(payload),
+        "real decodable JPEG containing FFDA in opaque APP0 passes guard");
     VideoView view("test");view.resize(800,500);view.setFrame(frame,-1,false,false);view.setFps(60);view.show();QApplication::processEvents();
     const auto at60=view.grab().toImage().copy();view.setFps(12.34);view.repaint();const auto at12=view.grab().toImage().copy();
     const auto images=qEnvironmentVariable("WIT_RECORDING_TEST_IMAGES");
@@ -108,6 +136,6 @@ int main(int argc,char **argv) {
     // load a font so different digits produce different pixels in this check.
     const int font=QFontDatabase::addApplicationFont("C:/Windows/Fonts/arial.ttf");
     if(font>=0)app.setFont(QFont(QFontDatabase::applicationFontFamilies(font).first()));
-    try{filesAndIndices();failures();overlay();std::cout<<"PASS "<<checks<<" video recording assertions\n";return 0;}
+    try{filesAndIndices();failures();fittedPreview();overlay();std::cout<<"PASS "<<checks<<" video recording assertions\n";return 0;}
     catch(const std::exception &e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}
 }

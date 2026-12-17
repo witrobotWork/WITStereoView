@@ -32,6 +32,18 @@ void UvcControls::close() {
     d->camera=nullptr; d->amp=nullptr; d->filter=nullptr;
 #endif
 }
+#ifdef Q_OS_WIN
+bool UvcControls::attachCaptureFilter(IBaseFilter *filter,QString *error) {
+    if(!filter) {if(error)*error=QStringLiteral("采集设备接口为空");return false;}
+    // Reuse the live source. A second BindToObject can open the same physical
+    // UVC device again while its first filter is already streaming.
+    filter->AddRef();close();d->filter=filter;
+    d->filter->QueryInterface(IID_IAMCameraControl,reinterpret_cast<void**>(&d->camera));
+    d->filter->QueryInterface(IID_IAMVideoProcAmp,reinterpret_cast<void**>(&d->amp));
+    if(error)error->clear();
+    return true;
+}
+#endif
 bool UvcControls::open(const QByteArray &qtId,const QString &name,QString *error) {
     close();
 #ifdef Q_OS_WIN

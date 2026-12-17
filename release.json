@@ -1,0 +1,83 @@
+{
+  "version": "0.17.1+TimestampCompare",
+  "packaged_date": "2026-12-17",
+  "executable_sha256": "3c7ab5ff48337642c61fd46f4226ca343a4a365f99cfcfd09f00b89851718b5d",
+  "core_source_matches_build_stage": true,
+  "original_executable_preserved": true,
+  "runtime_components_copied_without_rebuild": true,
+  "validation_status": "passed_offline",
+  "validation": {
+    "passed": true,
+    "hardware_opened_or_flashed": false,
+    "runtime_path_isolated_from_qt_python_mingw": true,
+    "unchanged_source_files_verified": 108,
+    "original_runtime_payload_files_verified": 2753,
+    "python_sources_syntax_checked": 22,
+    "clean_source_configure_build_and_deploy": "passed",
+    "cpp_regression_tests": {
+      "passed": 4,
+      "failed": 0
+    },
+    "portable_checks": [
+      {
+        "name": "depth-worker-calibration",
+        "passed": true,
+        "exit_code": 0,
+        "seconds": 0.906
+      },
+      {
+        "name": "gd32-layout",
+        "passed": true,
+        "exit_code": 0,
+        "seconds": 2.785
+      },
+      {
+        "name": "gd32-worker-help",
+        "passed": true,
+        "exit_code": 0,
+        "seconds": 1.232
+      },
+      {
+        "name": "hand-worker-model",
+        "passed": true,
+        "exit_code": 0,
+        "seconds": 8.723
+      },
+      {
+        "name": "modules",
+        "passed": true,
+        "exit_code": 0,
+        "seconds": 4.783
+      },
+      {
+        "name": "stereo-worker-import",
+        "passed": true,
+        "exit_code": 0,
+        "seconds": 0.692
+      },
+      {
+        "name": "timestamp",
+        "passed": true,
+        "exit_code": 0,
+        "seconds": 4.717
+      },
+      {
+        "name": "yolo-detect-model",
+        "passed": true,
+        "exit_code": 0,
+        "seconds": 1.647
+      },
+      {
+        "name": "yolo-pose-model",
+        "passed": true,
+        "exit_code": 0,
+        "seconds": 1.458
+      }
+    ],
+    "limitations": [
+      "No hardware capture, performance, depth accuracy or firmware upgrade test",
+      "Source/archive verification does not resolve original-version known issues",
+      "Worker initialization checks load models but do not assess inference quality"
+    ]
+  }
+}

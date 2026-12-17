@@ -1,0 +1,9 @@
+{
+  "source": "GD32E230_IMU_PWM_UTC_Integrated/Tools",
+  "copied": "2026-12-10",
+  "sha256": {
+    "maintenance_service.py": "d974c9997befeaf11929f5d997b5fc5884f73f36896765d7ec37b3565faf022f",
+    "gd32_maintenance.py": "399fcf4079cbdb464004f7fec812c1d95277762ca64c27304ef9ccd34bc3d9f1",
+    "maintenance_package.py": "04e1b01aa1f51d454e244c467ed62843dbd387770b36a6b286e0b44164e6970f"
+  }
+}

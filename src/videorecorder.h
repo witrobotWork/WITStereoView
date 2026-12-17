@@ -16,15 +16,18 @@ public:
         QSize size;
         double nominalFps=60;
         bool epoch2000=true;
+        bool recordVideo=true;
         qint64 startNs=0;
         qint64 segmentBytes=1024LL*1024*1024;
         qint64 queueBytes=128LL*1024*1024;
     };
     struct State {
-        bool active=false,finalizing=false;
+        bool active=false,finalizing=false,videoEnabled=true;
         QString directory,error;
         quint64 received=0,written=0,indexed=0,dropped=0,sequenceMissing=0,duplicates=0;
         qint64 queuedBytes=0,writtenBytes=0,startNs=0,endNs=0;
+        qint64 peakQueuedBytes=0;
+        double maxWriteMs=0,maxSegmentCloseMs=0;
         int segments=0;
         QJsonObject json() const;
     };
@@ -34,7 +37,7 @@ public:
     void stop(qint64 endNs=0);
     State state() const;
 private:
-    struct Sample {QByteArray jpeg;Protocol::FrameMetadata metadata;};
+    struct Sample {QByteArray jpeg;Protocol::FrameMetadata metadata;qint64 queueCost=0;};
     void run(Options options);
     mutable std::mutex m_mutex;
     std::condition_variable m_ready;

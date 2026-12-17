@@ -13,6 +13,7 @@ public:
     void setWindow(double seconds);
     virtual void setPaused(bool paused);
     void followLatest();
+    void showTime(double seconds) {m_followLatest=false;m_viewEnd=seconds+m_window*.5;update();}
     void setKeepFollowingOnZoom(bool enabled) {m_keepFollowingOnZoom=enabled;}
     void setInspectionHandler(std::function<void(const QString &)> handler) {m_inspectionHandler=std::move(handler);}
     double timeWindow() const {return m_window;}
@@ -22,6 +23,8 @@ public:
     qsizetype sampleCount() const {return qsizetype(m_points.size());}
     void setTimestampAxis(qint64 originUs,bool deviceUtc);
     void setFrameLegend(const QString &legend) {m_frameLegend=legend;}
+    void setPlotTitle(const QString &title) {m_title=title;update();}
+    void setArrivalEvents(bool enabled) {m_arrivalEvents=enabled;update();}
     void appendFrameMarker(double seconds,quint64 sequence,bool sequenceValid,const QString &details);
     qsizetype markerCount() const {return qsizetype(m_markers.size());}
 protected:
@@ -50,6 +53,7 @@ private:
     double boundedEnd(double end) const;
     double m_window=5;
     bool m_steps=false,m_paused=false;
+    bool m_arrivalEvents=false;
     bool m_followLatest=true,m_dragging=false;
     bool m_keepFollowingOnZoom=false;
     std::function<void(const QString &)> m_inspectionHandler;

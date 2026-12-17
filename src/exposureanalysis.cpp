@@ -66,6 +66,7 @@ QJsonObject Analyzer::compare(const Pending &pending,int channel) const {
         {"frame_host_ns",frame.receivedNs},{"channel",channel},{"pin",channel==0?"PA15 / STROBE2":"PB3 / STROBE1"},
         {"relation","waiting_edges"},{"strobe_high_is_exposure_assumed",true},{"clock_alignment_verified",false},
         {"physical_frame_mapping_verified",false},{"frame_timestamp_event_confirmed",false},{"precision_claim_us",QJsonValue()}};
+    if(!frame.sampleValid) {result["relation"]="invalid_video_sample"; return result;}
     if(!frame.frameTimeValid||frame.referenceOnly) {result["relation"]="invalid_frame_timestamp"; return result;}
     const qint64 time=frame.unixUs(pending.epoch2000); result["frame_unix_us"]=time; result["raw_frame_utc"]=Protocol::utcText(time);
     if(pending.generation!=m_generation) {result["relation"]="serial_epoch_changed"; return result;}

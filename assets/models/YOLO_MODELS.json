@@ -1,0 +1,23 @@
+{
+  "exporter_version": "8.3.237",
+  "model_license": "Ultralytics AGPL-3.0 / Enterprise",
+  "license_source": "https://raw.githubusercontent.com/ultralytics/ultralytics/main/LICENSE",
+  "models": {
+    "yolo11n": {
+      "source": "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.pt",
+      "weights_sha256": "0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1",
+      "onnx_sha256": "221cde635881ea890949e61c2fdf1a525967c021204115259ddc69b3240587f1",
+      "dynamic": true,
+      "opset": 17,
+      "nms": false
+    },
+    "yolo11n-pose": {
+      "source": "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n-pose.pt",
+      "weights_sha256": "869e83fcdffdc7371fa4e34cd8e51c838cc729571d1635e5141e3075e9319dc0",
+      "onnx_sha256": "fa7377bd57cd0061b3806146a7e56802f448e773ab408a64e4d219396c02a510",
+      "dynamic": true,
+      "opset": 17,
+      "nms": false
+    }
+  }
+}

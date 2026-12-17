@@ -79,7 +79,9 @@ QJsonObject timestampTimelineChecks(const QString &reportPath) {
     const int x=qRound(66+(.004-timeline.viewStart())*(1100-82)/timeline.timeWindow()); int green=0;
     for(int y=56;y<380-74;++y) for(int xx=x-2;xx<=x+2;++xx) {
         const auto color=picture.pixelColor(qRound(xx*dpr),qRound(y*dpr));
-        if(color.green()>180&&color.red()<160&&color.blue()<190) ++green;
+        // Detect a green marker on either a light or dark canvas, including
+        // antialiasing, rather than requiring the former theme's brightness.
+        if(color.green()>60&&color.green()>color.red()+18&&color.green()>color.blue()+9) ++green;
     }
     expect(green>10,"frame marker drawn at its device timestamp across the two strobe lanes");
     if(!reportPath.isEmpty()) expect(picture.save(reportPath+".timeline.png"),"shared timestamp axis preview saved");
@@ -125,6 +127,27 @@ QJsonObject timestampTimelineChecks(const QString &reportPath) {
     timeline.setHostArrival(true); expect(timeline.markerCount()==1,"frame lacking UTC is still visible only in host-arrival domain");
     timeline.addEdge(edge(0,1000,true,0)); timeline.addEdge(edge(0,2000,true,1));
     expect(timeline.markerCount()==0,"MCU epoch change removes stale frame markers");
+    TimestampTimeline batches;batches.resize(800,320);
+    for(int ch=0;ch<2;++ch)for(int cycle=0;cycle<2;++cycle)for(int level=0;level<2;++level) {
+        auto r=edge(ch,utc+cycle*10000+(level?2000:1000),level==0);
+        r["host_mono_ns"]=1000000000LL+cycle*10000000LL; // Rise/fall in one ReadFile batch.
+        batches.addEdge(r);
+    }
+    batches.setWindow(.05);
+    const auto bluePixels=[](const QImage &image) {
+        int count=0;const auto dpr=image.devicePixelRatio();
+        for(int x=68;x<782;++x)for(int y=56;y<220;++y) {
+            const auto c=image.pixelColor(qRound(x*dpr),qRound(y*dpr));
+            if(qAbs(c.red()-23)<5&&qAbs(c.green()-132)<5&&qAbs(c.blue()-167)<5)++count;
+        }
+        return count;
+    };
+    const auto pwmPixels=bluePixels(batches.grab().toImage());
+    batches.setHostArrival(true);const auto arrivalImage=batches.grab().toImage();
+    const auto arrivalPixels=bluePixels(arrivalImage);
+    expect(arrivalPixels>5&&arrivalPixels*2<pwmPixels,"host batch arrivals are discrete markers, never connected into fake PWM levels");
+    expect(batches.status().contains(QStringLiteral("不能用于测PWM")),"host mode explicitly describes its timing limitation");
+    if(!reportPath.isEmpty())expect(arrivalImage.save(reportPath+".host-arrivals.png"),"host arrival event rendering saved");
     return {{"passed",true},{"integer_shared_utc_origin",true},{"markers_visible",true},{"separate_host_domain",true},{"pause_and_epoch_reset",true}};
 }
 QJsonObject fallingDeltaChecks() {
@@ -230,7 +253,7 @@ QJsonObject plotInteractionChecks(const QString &reportPath) {
         }
         return pixels;
     };
-    expect(colors(QColor("#52d6fa"))>300&&colors(QColor("#ffbf69"))>300,"both preceding digital levels remain visible between edges");
+    expect(colors(QColor("#1784a7"))>300&&colors(QColor("#bb821b"))>300,"both preceding digital levels remain visible between edges");
     flash.clear();
     for(int i=0;i<30;++i) {const double t=i/60.0; flash.append(t,{1,1,nan}); flash.append(t+.006,{0,0,nan});}
     flash.setWindow(.05);
@@ -285,15 +308,21 @@ int main(int argc,char **argv) {
         std::atomic<bool> stop{false}; std::atomic<int> submitted{0};
         std::thread producer([&]{int i=0; while(!stop) {Protocol::FrameMetadata m; m.localIndex=++i; m.sequence=quint32(i); preview.submit(jpeg,m); ++submitted; std::this_thread::sleep_for(std::chrono::milliseconds(16));}});
         QElapsedTimer elapsed; elapsed.start();
-        const bool began=receiver.begin("FILE",0,input); qsizetype plotted=0; int heartbeats=0; double maxGuiMs=0; quint64 decoded=0;
+        const bool began=receiver.begin("FILE",0,input); qsizetype plotted=0,groupInput=0; int heartbeats=0; double maxGuiMs=0; quint64 decoded=0;
         while(receiver.isRunning()) {
             QElapsedTimer ui; ui.start();
+            const auto batch=receiver.takeSyncBatch();
+            for(const auto &r:batch.imus) {
+                expect(r.value("kind")=="imu"&&!r.value("raw_hex").toString().isEmpty(),"group queue preserves full decoded IMU record");
+                ++groupInput;
+            }
             for(const auto &point:receiver.takePlotSamples()) if(point.channel<0) {acceleration.append(point.deviceUs/1e6,{point.values[0],point.values[1],point.values[2]},point.gap); ++plotted;}
             const auto frame=preview.latest(&decoded,&meta);
             app.processEvents(); const auto chart=acceleration.grab(); Q_UNUSED(chart);
             ++heartbeats; maxGuiMs=qMax(maxGuiMs,ui.nsecsElapsed()/1e6); QThread::msleep(10);
         }
         receiver.wait();
+        groupInput+=receiver.takeSyncBatch().imus.size();
         for(const auto &point:receiver.takePlotSamples()) if(point.channel<0) {acceleration.append(point.deviceUs/1e6,{point.values[0],point.values[1],point.values[2]},point.gap); ++plotted;}
         const double workloadMs=elapsed.nsecsElapsed()/1e6;
         stop=true; producer.join();
@@ -304,6 +333,7 @@ int main(int argc,char **argv) {
             {"jpeg_submitted",submitted.load()},{"decoded_frame_id",qint64(decoded)},{"last_decode_ms",preview.decodeMs()},
             {"crc_errors",qint64(state.badCrc)},{"imu_gaps",qint64(state.imuGaps)},{"edge_gaps",qint64(state.edgeGaps)},{"plot_queue_dropped",qint64(state.plotDropped)}};
         expect(began&&state.imuCount==16000&&state.edgeCount==2400&&plotted==16000,"all samples parsed/recorded/plotted under concurrent JPEG workload");
+        expect(groupInput==16000&&state.frameImuQueueDropped==0,"full-rate IMU group input survives concurrent workload");
         expect(state.badCrc==0&&state.imuGaps==0&&state.edgeGaps==0&&state.plotDropped==0&&state.recordError.isEmpty(),"concurrent workload continuity");
         QFile raw(directory.filePath("raw.bin")); expect(raw.open(QIODevice::ReadOnly)&&raw.readAll()==data,"concurrent raw recording byte-for-byte");
         QFile csv(directory.filePath("imu.csv")); expect(csv.open(QIODevice::ReadOnly)&&csv.readAll().count('\n')==16001,"every IMU exported during video decoding");

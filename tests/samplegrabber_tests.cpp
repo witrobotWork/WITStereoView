@@ -1,4 +1,5 @@
 #include "samplegrabberinterop.h"
+#include "uvccontrols.h"
 #include <cstdio>
 
 using namespace DirectShowInterop;
@@ -34,10 +35,20 @@ int main()
         check("SetOneShot",grabber->SetOneShot(FALSE));
         check("SetBufferSamples",grabber->SetBufferSamples(FALSE));
         check("SetCallback",grabber->SetCallback(nullptr,0));
-        grabber->Release();
-        filter->Release();
+        UvcControls controls;QString controlError;
+        if(!controls.attachCaptureFilter(filter,&controlError)||!controls.attachCaptureFilter(filter,&controlError)) {
+            std::fprintf(stderr,"Attach active capture filter failed\n");++failures;
+        }
+        // The controls object must keep the exact active filter alive without
+        // opening another device, including when the caller releases its refs.
+        grabber->Release();filter->Release();
+        IBaseFilter *retained=nullptr;
+        const auto attached=filter->QueryInterface(IID_IBaseFilter,reinterpret_cast<void **>(&retained));
+        if(FAILED(attached)||!retained) {std::fprintf(stderr,"Active filter lifetime was not retained\n");++failures;}
+        if(retained)retained->Release();
+        controls.close();controls.close();
     }
     CoUninitialize();
-    std::printf("Sample Grabber optimized COM regression: %s\n",failures?"FAIL":"PASS (25 cycles)");
+    std::printf("Sample Grabber and shared-control COM regression: %s\n",failures?"FAIL":"PASS (25 cycles)");
     return failures?1:0;
 }

@@ -1,0 +1,21 @@
+{
+  "version": "0.17.1+TimestampCompare",
+  "read_by_application": false,
+  "description": "Inventory only; application settings use UI, command line and QSettings.",
+  "workers": {
+    "stereo": "calibration_0162/stereo_worker.exe",
+    "depth": "depth_01611/depth_worker.exe",
+    "gd32": "gd32_0168/gd32_worker.exe",
+    "hand": "algorithms/hand/hand_worker.exe",
+    "yolo": "algorithms/yolo/yolo_worker.exe",
+    "isp": "isp/OkSemiWriteTool.exe"
+  },
+  "default_stereo": {
+    "path": "depth_01611/default_stereo.yaml",
+    "sha256": "c7bb137c55f92d5ca8bed10667f247afa6f7da6b901bc4e9603f3f7a19cc2a11",
+    "source_result": "StereoCalibration_20261214_140915_620/result_20261214_141515_324/stereo.yaml"
+  },
+  "qsettings": "HKEY_CURRENT_USER\\Software\\WITMotion\\WITStereoView",
+  "bundled_personal_settings": false,
+  "fixed_serial_port": null
+}

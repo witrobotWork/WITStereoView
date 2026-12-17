@@ -101,20 +101,20 @@ void TelemetryPlot::mouseDoubleClickEvent(QMouseEvent *event) {
     QWidget::mouseDoubleClickEvent(event);
 }
 void TelemetryPlot::paintEvent(QPaintEvent *) {
-    QPainter p(this); p.fillRect(rect(),QColor(9,25,43,245));
-    p.setPen(QColor("#496b8c")); p.drawRect(rect().adjusted(0,0,-1,-1));
-    p.setPen(QColor("#e1efff")); p.drawText(12,22,m_title+" ("+m_unit+")"+(m_paused?QStringLiteral(" · 已暂停绘图"):QString()));
-    const std::array<QColor,3> colors={QColor("#52d6fa"),QColor("#ffbf69"),QColor("#b79cff")};
+    QPainter p(this); p.fillRect(rect(),m_steps?QColor("#ffffff"):QColor("#f8fafc"));
+    p.setPen(QColor("#e4e9ef")); p.drawRect(rect().adjusted(0,0,-1,-1));
+    p.setPen(QColor("#27364a")); p.drawText(12,22,m_title+" ("+m_unit+")"+(m_paused?QStringLiteral(" · 已暂停绘图"):QString()));
+    const std::array<QColor,3> colors={QColor("#1784a7"),QColor("#bb821b"),QColor("#8060b4")};
     for(int i=0;i<m_names.size()&&i<3;++i) {p.setPen(colors[i]); p.drawText(12+i*120,43,m_names[i]);}
-    if(m_timestampAxis) {p.setPen(QColor("#79ed9b")); p.drawText(275,43,m_frameLegend);}
+    if(m_timestampAxis) {p.setPen(QColor("#268257")); p.drawText(275,43,m_frameLegend);}
     const QRectF area=plotArea();
     const auto &points=displayPoints();
-    if(points.empty()) {p.setPen(QColor("#b7cde1")); p.drawText(area,Qt::AlignCenter,QStringLiteral("等待数据 · 设备时间轴")); return;}
+    if(points.empty()) {p.setPen(QColor("#718095")); p.drawText(area,Qt::AlignCenter,QStringLiteral("等待数据 · 设备时间轴")); return;}
     const double end=viewEnd(),start=end-m_window;
     const double unit=m_window<.002?1e6:m_window<2?1e3:1;
     const QString unitName=unit==1e6?QStringLiteral("μs"):unit==1e3?QStringLiteral("ms"):QStringLiteral("s");
     const int decimals=m_window*unit<1?3:2;
-    p.setPen(QColor("#b7cde1"));
+    p.setPen(QColor("#718095"));
     auto footerFont=p.font(); footerFont.setPixelSize(10); p.setFont(footerFont);
     const QString origin=m_timestampAxis?(m_deviceUtc?QStringLiteral("UTC ")+Protocol::utcText(m_timestampOriginUs+qRound64(start*1e6)):
         QStringLiteral("主机单调 %1 s").arg((m_timestampOriginUs+qRound64(start*1e6))/1e6,0,'f',6)):QStringLiteral("t₀=%1 s").arg(start,0,'f',6);
@@ -135,12 +135,12 @@ void TelemetryPlot::paintEvent(QPaintEvent *) {
     const int ticks=m_timestampAxis&&area.width()<650?2:4;
     for(int i=0;i<=ticks;++i) {
         if(!m_steps) {
-            p.setPen(QColor("#243e57")); const double yy=area.top()+area.height()*i/4;
+            p.setPen(QColor("#edf0f4")); const double yy=area.top()+area.height()*i/4;
             p.drawLine(QPointF(area.left(),yy),QPointF(area.right(),yy));
-            p.setPen(QColor("#b7cde1")); p.drawText(QRectF(2,yy-8,59,18),Qt::AlignRight,QString::number(high-(high-low)*i/4,'g',4));
+            p.setPen(QColor("#718095")); p.drawText(QRectF(2,yy-8,59,18),Qt::AlignRight,QString::number(high-(high-low)*i/4,'g',4));
         }
         const double xx=area.left()+area.width()*i/ticks;
-        p.setPen(QColor("#b7cde1"));
+        p.setPen(QColor("#718095"));
         QString tick=QString::number(m_window*unit*i/ticks,'f',decimals)+(i==ticks?unitName:QString());
         if(m_timestampAxis) {
             const qint64 stamp=m_timestampOriginUs+qRound64((start+m_window*i/ticks)*1e6);
@@ -149,12 +149,12 @@ void TelemetryPlot::paintEvent(QPaintEvent *) {
         p.drawText(QRectF(qBound(2.0,xx-44,double(width()-90)),area.bottom()+5,88,m_timestampAxis?32:18),Qt::AlignCenter,tick);
     }
     if(m_steps) for(int c=0;c<m_names.size()&&c<2;++c) for(int level=0;level<=1;++level) {
-        const double yy=y(level+(c==0?1.5:0)); p.setPen(QColor("#243e57"));
+        const double yy=y(level+(c==0?1.5:0)); p.setPen(QColor("#edf0f4"));
         p.drawLine(QPointF(area.left(),yy),QPointF(area.right(),yy)); p.setPen(colors[c]);
-        p.drawText(QRectF(2,yy-8,59,18),Qt::AlignRight,QString::number(level));
+        p.drawText(QRectF(2,yy-8,59,18),Qt::AlignRight,m_arrivalEvents?(level?QStringLiteral("↑"):QStringLiteral("↓")):QString::number(level));
     }
     if(m_timestampAxis) {
-        p.setPen(QColor("#79ed9b")); p.drawText(QRectF(2,y(-.7)-9,59,18),Qt::AlignRight,QStringLiteral("视频"));
+        p.setPen(QColor("#268257")); p.drawText(QRectF(2,y(-.7)-9,59,18),Qt::AlignRight,QStringLiteral("视频"));
         const auto &markers=m_paused?m_frozenMarkers:m_markers;
         auto marker=std::lower_bound(markers.begin(),markers.end(),start,[](const Marker &m,double t){return m.time<t;});
         p.save(); p.setClipRect(area); int previousPixel=-100,lastLabel=-1000;
@@ -162,8 +162,8 @@ void TelemetryPlot::paintEvent(QPaintEvent *) {
             const int x=qRound(area.left()+(marker->time-start)*area.width()/m_window);
             if(x==previousPixel) continue;
             previousPixel=x;
-            p.setPen(QPen(QColor(121,237,155,95),1,Qt::DashLine)); p.drawLine(QPointF(x,area.top()),QPointF(x,area.bottom()));
-            p.setPen(QPen(QColor("#79ed9b"),2)); p.drawLine(QPointF(x,y(-.85)),QPointF(x,y(-.5)));
+            p.setPen(QPen(QColor(38,130,87,90),1,Qt::DashLine)); p.drawLine(QPointF(x,area.top()),QPointF(x,area.bottom()));
+            p.setPen(QPen(QColor("#268257"),2)); p.drawLine(QPointF(x,y(-.85)),QPointF(x,y(-.5)));
             if(marker->valid&&x-lastLabel>65) {p.drawText(QRectF(x+3,y(-.7)-12,75,18),Qt::AlignLeft,"#"+QString::number(marker->sequence)); lastLabel=x;}
         }
         p.restore();
